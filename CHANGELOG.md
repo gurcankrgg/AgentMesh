@@ -3,6 +3,18 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- Open tabs notify each other when a task is created or changes, using only the
+  task ID and a new `revision` field. Polling remains the fallback.
+
+### Fixed
+
+- A failed or out-of-order refresh no longer clears or rolls back the task list.
+- Hidden task tabs stop polling and refresh as soon as they are visible again.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

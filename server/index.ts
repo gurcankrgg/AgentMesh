@@ -45,6 +45,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   if (record) {
     record.events.push(full);
     record.task.updatedAt = full.timestamp;
+    record.task.revision = record.events.length;
     updateStatus(record.task, full);
     if (full.type === "execution.confirmed" && full.data) {
       const data = full.data as Record<string, unknown>;
@@ -156,6 +157,7 @@ app.post("/tasks", (req, res) => {
     status: "submitted",
     createdAt: now,
     updatedAt: now,
+    revision: 1,
     participants: [],
   };
   store.set(id, {

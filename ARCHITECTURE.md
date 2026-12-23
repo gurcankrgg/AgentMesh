@@ -50,6 +50,12 @@ Because payment and audit operations share one envelope, Stellar&apos;s transact
 - Horizon provides sequence numbers and fee data immediately before signing.
 - Mainnet is intentionally unsupported by the current client.
 
+## Task views across browser tabs
+
+Each task has a `revision` that the Express service increases with every event. When a tab creates a task or sees a new revision, it posts the task ID and revision on a same-origin `BroadcastChannel`. Other visible tabs then fetch that task from the API and ignore any response older than what they already show. Prompts, model output, and credentials are never posted.
+
+Notifications only make updates faster. Visible tabs keep polling, so the views still converge if `BroadcastChannel` is unavailable or a message is lost. Hidden tabs stop polling, ignore notifications, and refresh when they become visible. A failed refresh leaves the current view in place.
+
 ## Failure behavior
 
 - Missing agent accounts stop discovery with a visible event.

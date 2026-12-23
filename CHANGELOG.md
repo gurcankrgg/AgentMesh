@@ -3,6 +3,14 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- `GET /ready` and `pnpm stack:doctor`, which report provider, settlement,
+  Testnet, agent-discovery, and optional AXL readiness. `/health` remains a
+  dependency-free liveness check.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

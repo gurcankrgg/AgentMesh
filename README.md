@@ -74,6 +74,12 @@ pnpm stellar:verify
 
 Bootstrap creates or reuses four disposable Testnet accounts, funds missing accounts through Friendbot, and writes the three agent profiles to Stellar. It saves the testnet seeds in the ignored `.env.local` file. Add `GROQ_API_KEY` or `ANTHROPIC_API_KEY` to that file. If both are set, AgentMesh selects Groq.
 
+Check the configuration and Testnet dependencies before starting:
+
+```bash
+pnpm stack:doctor
+```
+
 Start the backend and web app together from the repository root.
 
 ```bash
@@ -87,7 +93,34 @@ Open the [local dashboard](http://localhost:3000/dashboard), select **Execution 
 - **Title** · Evaluate a one-stroop XLM transfer
 - **Prompt** · Evaluate whether to approve the configured one-stroop XLM payment on Stellar Testnet. Summarize the relevant risks and explain the decision.
 
-On the task page, follow discovery, research, and evaluation. If approved, open the explorer link and check that the payment and audit entries appear together. You can check backend availability at [localhost:4000/health](http://localhost:4000/health).
+On the task page, follow discovery, research, and evaluation. If approved, open the explorer link and check that the payment and audit entries appear together. You can check that the backend is running at [localhost:4000/health](http://localhost:4000/health) and that its dependencies are usable at [localhost:4000/ready](http://localhost:4000/ready).
+
+### Readiness and diagnostics
+
+`GET /health` is a liveness check: it answers without contacting any dependency. `GET /ready` and `pnpm stack:doctor` run the same readiness checks:
+
+| Check | Passes when | Blocking |
+| --- | --- | --- |
+| `provider` | A Groq or Anthropic key is set. The key is not sent anywhere or validated. | Yes |
+| `settlement` | The executor seed, destination, and amount are well formed. Nothing is signed. | Yes |
+| `testnet` | Horizon responds and reports the Stellar Testnet passphrase. | Yes |
+| `agents` | The configured accounts supply a researcher, an evaluator, and an executor. | Yes |
+| `axl` | All four local AXL nodes respond. Runs only when requested. | Only when required |
+
+An account that fails to load is a warning if the remaining accounts still cover every role. Unset `STELLAR_AGENT_ACCOUNTS` is a failure, even though the pipeline would fall back to demo identities. Settlement is checked for every task category because any approved task can settle.
+
+Each check is limited to five seconds and they run in parallel. Results name environment variables but never include their values.
+
+| | Local command | HTTP |
+| --- | --- | --- |
+| Default checks | `pnpm stack:doctor` | `/ready` |
+| Report AXL, not blocking | `pnpm stack:doctor --axl` | `/ready?axl=optional` |
+| Require AXL | `pnpm stack:doctor --require-axl` | `/ready?axl=required` |
+| Ready | Exit code `0` | `200` |
+| Blocking failure | Exit code `1` | `503` |
+| Invalid option | Exit code `2` | `400` |
+
+The command reads `.env.local` and does not need the backend to be running. For a hosted backend, use `curl -i https://<backend-host>/ready`. The endpoint reuses each result for 15 seconds; `checkedAt` shows when the checks ran. AXL checks look at the backend's own loopback ports, so they are only useful where the mesh runs on the same machine.
 
 ## Architecture
 
@@ -182,7 +215,7 @@ go test ./...
 | [`agents/`](./agents) | Research, risk, and execution skills and A2A processes |
 | [`lib/stellar/`](./lib/stellar) | Horizon-backed registry and signed settlement client |
 | [`axl/`](./axl) | AXL source and local mesh configuration |
-| [`scripts/`](./scripts) | Testnet bootstrap, identity verification, and mesh scripts |
+| [`scripts/`](./scripts) | Testnet bootstrap, identity verification, stack diagnostics, and mesh scripts |
 
 [Architecture notes](./ARCHITECTURE.md) · [Stellar Testnet runbook](./STELLAR_TESTNET.md) · [AXL transport docs](./axl/source/README.md)
 

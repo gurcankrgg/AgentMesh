@@ -3,6 +3,21 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- `GET /api/agents` reports a discovery status and per-account outcomes next to
+  `agents`, and can re-read one configured account with `?account=G...`.
+- The agent directory lists accounts that failed to load and can retry them
+  without affecting loaded agents.
+
+### Changed
+
+- The agent directory shows demo identities only when no accounts are
+  configured, and labels them. It previously showed them for any failure.
+- Each registry account lookup is limited to five seconds.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

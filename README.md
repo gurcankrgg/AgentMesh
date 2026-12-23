@@ -116,6 +116,17 @@ Each configured agent has a Stellar G-address. The roster comes from `STELLAR_AG
 | `agent.capabilities` and `agent.skills` | Advertised capabilities and skill names |
 | `axl.peer_id` | Mapping a Stellar account to a peer in the AXL mesh |
 
+The [agent directory](http://localhost:3000/agents) lists any configured account that could not be read and lets you retry it. `GET /api/agents` returns the same result: `agents` holds the loaded profiles, and `discovery` describes the lookup.
+
+| `discovery.status` | Meaning | HTTP status |
+| --- | --- | --- |
+| `demo` | `STELLAR_AGENT_ACCOUNTS` is unset, so `agents` holds built-in demo identities | `200` |
+| `complete` | Every configured account loaded | `200` |
+| `partial` | Some accounts loaded; `agents` holds only those | `200` |
+| `failed` | No account loaded; `agents` is empty | `503` |
+
+`discovery.outcomes` has one entry per configured account with its `position`, `stellarAccount`, and `status`. Failed entries add a `reason`: `not_found`, `timeout`, `unavailable`, or `invalid_account`. The value of an invalid entry is withheld in case it is a misplaced seed. To re-read one configured account, use `GET /api/agents?account=G...`; other accounts return `404`.
+
 ### AXL mesh demo
 
 The separate mesh demo runs four AXL nodes for the orchestrator and the three agent processes. It uses the registered peer IDs to address agents over encrypted A2A transport. The dashboard quick start uses the Express pipeline shown above.

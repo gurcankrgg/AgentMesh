@@ -89,6 +89,8 @@ Open the [local dashboard](http://localhost:3000/dashboard), select **Execution 
 
 On the task page, follow discovery, research, and evaluation. If approved, open the explorer link and check that the payment and audit entries appear together. You can check backend availability at [localhost:4000/health](http://localhost:4000/health).
 
+To compare two runs, select two tasks in [task history](http://localhost:3000/tasks) and open the shareable comparison route, `/compare?a=<task-id>&b=<task-id>`. The comparison aligns agent findings, risk factors, outcomes, and Testnet receipt metadata by stage and highlights changed fields. It only reads stored task records and never submits a new execution request.
+
 ## Architecture
 
 ```mermaid

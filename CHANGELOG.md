@@ -5,6 +5,15 @@ versioning for repository releases while it remains experimental.
 
 ## [Unreleased]
 
+### Added
+
+- Read-only deployment smoke CLI (`pnpm smoke:deployment`) probing the
+  public web routes, proxied task/topology APIs, optional backend health
+  and an optional existing task's event stream, each reported separately
+  with bounded timeouts and distinct hanging/malformed/misrouted/suspended
+  failures. No task creation, payments or provider calls; an opt-in
+  post-deployment job is documented in the README.
+
 ### Fixed
 
 - Research model output is now runtime-validated for both research

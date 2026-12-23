@@ -165,6 +165,57 @@ protocol boundary, not a documentation disclaimer added after the fact.
 
 See [.env.example](./.env.example) for the full environment template. Settlement is configured for Stellar Testnet.
 
+## Deployment smoke check
+
+A working homepage alone cannot establish that the deployed proxies and
+streaming transport are connected. The read-only smoke CLI probes each
+boundary separately — public web routes, the proxied task/topology APIs,
+optionally the direct Express health endpoint, and optionally an existing
+task's event stream — validating status, content type and response schema
+with bounded timeouts. Probes are plain GETs: they never create tasks, send
+payments, or call model/Stellar providers.
+
+```bash
+pnpm smoke:deployment --base-url https://<web-origin> \
+  --backend-url https://<express-origin> \
+  --task-id <existing-task-id>
+```
+
+Each boundary reports `PASS`/`FAIL` with its own reason (hanging,
+malformed, misrouted, or a suspended backend are distinguished). Exit code
+is `0` when every boundary is healthy, `1` when any boundary fails, and
+`2` for usage errors; `--json` prints a machine-readable report and
+`--timeout-ms` bounds each probe (default 5000). `SMOKE_BASE_URL`,
+`SMOKE_BACKEND_URL` and `SMOKE_TASK_ID` provide the same values via the
+environment.
+
+To run it after a deployment, add an opt-in job to your own pipeline —
+for example a manually dispatched GitHub Actions workflow (it is not wired
+into CI by default, so forks and previews are never probed implicitly):
+
+```yaml
+name: Deployment smoke
+on:
+  workflow_dispatch:
+    inputs:
+      base_url: { required: true, type: string }
+      backend_url: { required: false, type: string }
+      task_id: { required: false, type: string }
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 22.12.0, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: >-
+          pnpm smoke:deployment --base-url "${{ inputs.base_url }}"
+          ${{ inputs.backend_url && format('--backend-url {0}', inputs.backend_url) || '' }}
+          ${{ inputs.task_id && format('--task-id {0}', inputs.task_id) || '' }}
+```
+
 ## Development
 
 ```bash

@@ -13,6 +13,58 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { cn, formatTimestamp, shorten } from "@/lib/utils";
 import type { CoordinationEvent } from "@/lib/types";
+import {
+  GatherContextSchema,
+  TokenResearchSchema,
+} from "@/lib/research/findings";
+
+/**
+ * Valid findings are preserved in the result view. Data that does not
+ * pass research validation (including any legacy placeholder market
+ * data) is never presented as an observation.
+ */
+function ResearchFindings({ event }: { event: CoordinationEvent }) {
+  if (event.type !== "skill.responded" || !event.data) return null;
+  if (event.skill === "analyze_token") {
+    const parsed = TokenResearchSchema.safeParse(event.data);
+    if (!parsed.success) return null;
+    const research = parsed.data;
+    return (
+      <div className="mt-2 rounded-md bg-card-elevated px-3 py-2 text-xs leading-relaxed text-foreground-muted">
+        <div className="font-mono text-[11px] text-foreground">
+          {research.token} · {research.pair} · liquidity {research.liquidity}{" "}
+          · volatility {research.volatility24h} · sentiment{" "}
+          {research.sentiment}
+        </div>
+        <p className="mt-1">{research.summary}</p>
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          {research.findings.map((finding, index) => (
+            <li key={`${index}-${finding}`}>{finding}</li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  if (event.skill === "gather_context") {
+    const parsed = GatherContextSchema.safeParse(event.data);
+    if (!parsed.success) return null;
+    const context = parsed.data;
+    return (
+      <div className="mt-2 rounded-md bg-card-elevated px-3 py-2 text-xs leading-relaxed text-foreground-muted">
+        <div className="font-mono text-[11px] text-foreground">
+          {context.topic}
+        </div>
+        <p className="mt-1">{context.summary}</p>
+        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+          {context.key_points.map((point, index) => (
+            <li key={`${index}-${point}`}>{point}</li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  return null;
+}
 
 const LAYER_META = {
   stellar: { Icon: Orbit, color: "text-stellar", border: "border-stellar/30" },
@@ -115,6 +167,7 @@ export function CoordinationTimeline({
                     )}
                   </div>
                 )}
+                <ResearchFindings event={event} />
                 {event.payloadPreview && (
                   <div className="mt-2 line-clamp-2 font-mono text-[11px] text-foreground-dim">
                     {event.payloadPreview}

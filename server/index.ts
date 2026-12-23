@@ -12,6 +12,11 @@ import type {
   TaskCreateInput,
 } from "@/lib/types";
 import { TaskCreateInputSchema } from "@/lib/types";
+import {
+  TaskStreamHub,
+  eventsToReplay,
+  formatSseEvent,
+} from "@/lib/events/stream";
 
 config({ path: ".env.local" });
 config();
@@ -22,7 +27,7 @@ const app = express();
 app.use(express.json());
 app.use((_req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Content-Type");
+  res.header("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID");
   next();
 });
 
@@ -33,7 +38,7 @@ type TaskRecord = {
 };
 
 const store = new Map<string, TaskRecord>();
-const sseClients = new Map<string, Set<(data: string) => void>>();
+const streamHub = new TaskStreamHub();
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   const full: CoordinationEvent = {
@@ -62,7 +67,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
       };
     }
   }
-  sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
+  streamHub.publish(full);
 }
 
 function updateStatus(task: Task, event: CoordinationEvent): void {
@@ -188,19 +193,40 @@ app.post("/tasks", (req, res) => {
 app.get("/stream/:taskId", (req, res) => {
   const { taskId } = req.params;
   res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
   res.setHeader("Connection", "keep-alive");
-  for (const event of store.get(taskId)?.events ?? []) {
-    res.write(`data: ${JSON.stringify(event)}\n\n`);
+  res.setHeader("X-Accel-Buffering", "no");
+  res.flushHeaders();
+
+  /* Register the live listener before replaying, in the same synchronous
+     turn, so no event emitted during a burst can fall between the stored
+     snapshot and the live subscription. */
+  let closed = false;
+  const send = (frame: string) => {
+    if (!closed) res.write(frame);
+  };
+  const unsubscribe = streamHub.subscribe(taskId, send);
+
+  /* Resume strictly after Last-Event-ID; an unknown id safely replays the
+     full history and the client reconciles duplicates by event id. */
+  const lastEventId = req.headers["last-event-id"];
+  const { events: replay } = eventsToReplay(
+    store.get(taskId)?.events ?? [],
+    Array.isArray(lastEventId) ? lastEventId[0] : lastEventId
+  );
+  for (const event of replay) {
+    send(formatSseEvent(event));
   }
-  const send = (data: string) => res.write(`data: ${data}\n\n`);
-  if (!sseClients.has(taskId)) sseClients.set(taskId, new Set());
-  sseClients.get(taskId)?.add(send);
-  const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
-  req.on("close", () => {
+
+  const ping = setInterval(() => send(": ping\n\n"), 15_000);
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
     clearInterval(ping);
-    sseClients.get(taskId)?.delete(send);
-  });
+    unsubscribe();
+  };
+  req.on("close", cleanup);
+  res.on("close", cleanup);
 });
 
 async function runPipeline(taskId: string, task: Task): Promise<void> {
@@ -236,11 +262,30 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     layer: "gensyn",
     payloadPreview: `Invoking analyze_token on ${researcher.name}`,
   });
-  const research = (await analyzeToken({
-    task_id: taskId,
-    prompt: task.prompt,
-    category: task.category,
-  })) as Record<string, unknown>;
+  let research: Record<string, unknown>;
+  try {
+    research = {
+      ...(await analyzeToken({
+        task_id: taskId,
+        prompt: task.prompt,
+        category: task.category,
+      })),
+    };
+  } catch (error) {
+    /* Missing/unusable evidence: surface the actionable failure and stop
+       before risk scoring or execution — no placeholder findings. */
+    emit({
+      taskId,
+      type: "execution.failed",
+      fromAgent: researcher.name,
+      skill: "analyze_token",
+      layer: "gensyn",
+      payloadPreview:
+        error instanceof Error ? error.message : "Research failed: unknown error",
+      data: { error: error instanceof Error ? error.message : "unknown" },
+    });
+    return;
+  }
   emit({
     taskId,
     type: "skill.responded",

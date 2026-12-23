@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
@@ -22,6 +22,7 @@ import { ExecutionPanel } from "@/components/execution-panel";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
 import { AGENT_MESH } from "@/lib/constants";
+import { mergeEvents } from "@/lib/events/stream";
 import type {
   CoordinationEvent,
   ExecutionResult,
@@ -96,13 +97,19 @@ export function TaskDetailClient({
   events: CoordinationEvent[];
   execution: ExecutionResult | null;
 }) {
-  const [live, setLive] = useState({ task: initialTask, events: initialEvents, execution: initialExecution });
+  const [liveTask, setLiveTask] = useState(initialTask);
+  const [liveExecution, setLiveExecution] = useState(initialExecution);
+  const [streamEvents, setStreamEvents] = useState<CoordinationEvent[]>([]);
   const [topology, setTopology] = useState<TopologySnapshot | null>(null);
-  // Polling takes over when its event history catches up to the stream.
-  const snapshot = live.events.length > initialEvents.length
-    ? live
-    : { task: initialTask, events: initialEvents, execution: initialExecution };
-  const { task, events, execution } = snapshot;
+  // Reconcile the polled snapshot with stream/reconnect events by event
+  // id: ordered, duplicate-free, whichever source delivered an event.
+  const events = useMemo(
+    () => mergeEvents(initialEvents, streamEvents),
+    [initialEvents, streamEvents]
+  );
+  const task =
+    initialTask.updatedAt >= liveTask.updatedAt ? initialTask : liveTask;
+  const execution = initialExecution ?? liveExecution;
   const progressMessage = getProgressMessage(task, events);
   const isRunning = progressMessage !== null;
 
@@ -115,11 +122,23 @@ export function TaskDetailClient({
     es.onmessage = (e) => {
       try {
         const event: CoordinationEvent = JSON.parse(e.data);
-        setLive((previous) => {
-          if (previous.events.some((entry) => entry.id === event.id)) return previous;
-
-          const next = { ...previous.task, updatedAt: event.timestamp };
-          let nextExecution = previous.execution;
+        setStreamEvents((previous) => mergeEvents(previous, [event]));
+        if (event.type === "execution.confirmed") {
+          const d = event.data as Record<string, unknown> | undefined;
+          setLiveExecution({
+            taskId: task.id,
+            operationId: (d?.operationId as string) ?? "stellar-payment",
+            txHash: d?.txHash as string | undefined,
+            ledger: d?.ledger as number | undefined,
+            feeCharged: d?.feeCharged as string | undefined,
+            status: "succeeded",
+            logs: (d?.logs as string[]) ?? [],
+            chain: "stellar-testnet",
+            startedAt: event.timestamp,
+          });
+        }
+        setLiveTask((previousTask) => {
+          const next = { ...previousTask, updatedAt: event.timestamp };
           if (event.type === "discovery.completed" && next.status === "submitted")
             next.status = "discovering";
           if (
@@ -140,17 +159,6 @@ export function TaskDetailClient({
             const d = event.data as Record<string, unknown> | undefined;
             if (d?.txHash) next.executionTxHash = d.txHash as string;
             if (d?.ledger) next.executionLedger = d.ledger as number;
-            nextExecution = {
-              taskId: task.id,
-              operationId: (d?.operationId as string) ?? "stellar-payment",
-              txHash: d?.txHash as string | undefined,
-              ledger: d?.ledger as number | undefined,
-              feeCharged: d?.feeCharged as string | undefined,
-              status: "succeeded",
-              logs: (d?.logs as string[]) ?? [],
-              chain: "stellar-testnet",
-              startedAt: event.timestamp,
-            };
           }
           if (event.type === "task.completed") {
             next.status = "execution-complete";
@@ -167,7 +175,7 @@ export function TaskDetailClient({
           ) {
             next.participants = [...next.participants, event.fromAgent];
           }
-          return { task: next, events: [...previous.events, event], execution: nextExecution };
+          return next;
         });
       } catch {
         /* ignore malformed messages */

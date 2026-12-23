@@ -38,7 +38,25 @@ runner.skill("analyze_token", async (params, fromPeerId) => {
     payloadPreview: `Analyzing: ${params.prompt ?? params.token ?? "token opportunity"}`,
   });
 
-  const findings = await analyzeToken(params);
+  let findings;
+  try {
+    findings = await analyzeToken(params);
+  } catch (err) {
+    /* Missing/unusable evidence: report the failure on the timeline and
+       stop — never forward placeholder data to risk scoring. Rethrowing
+       also returns an A2A error to the delegating orchestrator. */
+    await runner["emit"]({
+      taskId: taskId ?? "unknown",
+      type: "execution.failed",
+      fromAgent: AGENT_NAME,
+      skill: "analyze_token",
+      layer: "gensyn",
+      payloadPreview:
+        err instanceof Error ? err.message : "Research failed: unknown error",
+      data: { error: err instanceof Error ? err.message : "unknown" },
+    });
+    throw err;
+  }
 
   await runner["emit"]({
     taskId: taskId ?? "unknown",
@@ -47,6 +65,7 @@ runner.skill("analyze_token", async (params, fromPeerId) => {
     skill: "analyze_token",
     layer: "gensyn",
     payloadPreview: `token:${findings.token} sentiment:${findings.sentiment} volatility:${findings.volatility24h}`,
+    data: { ...findings },
   });
 
   /* Forward to risk-sentinel over AXL */
@@ -72,7 +91,34 @@ runner.skill("gather_context", async (params, fromPeerId) => {
     payloadPreview: `Gathering context: ${params.prompt ?? "…"}`,
   });
 
-  return gatherContext(params);
+  let context;
+  try {
+    context = await gatherContext(params);
+  } catch (err) {
+    await runner["emit"]({
+      taskId: taskId ?? "unknown",
+      type: "execution.failed",
+      fromAgent: AGENT_NAME,
+      skill: "gather_context",
+      layer: "gensyn",
+      payloadPreview:
+        err instanceof Error ? err.message : "Research failed: unknown error",
+      data: { error: err instanceof Error ? err.message : "unknown" },
+    });
+    throw err;
+  }
+
+  await runner["emit"]({
+    taskId: taskId ?? "unknown",
+    type: "skill.responded",
+    fromAgent: AGENT_NAME,
+    skill: "gather_context",
+    layer: "gensyn",
+    payloadPreview: `topic:${context.topic}`,
+    data: { ...context },
+  });
+
+  return context;
 });
 
 async function forwardToRisk(

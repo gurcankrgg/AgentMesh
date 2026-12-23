@@ -3,6 +3,19 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Fixed
+
+- Research model output is now runtime-validated for both research
+  skills; missing or unusable evidence reports an actionable research
+  failure and stops risk scoring and execution instead of substituting
+  placeholder market data. Valid findings are shown on the task timeline.
+- Task event streams emit stable SSE ids, forward `Last-Event-ID`
+  through the Next proxy, and resume strictly after the last seen event
+  (unknown ids safely replay history; the timeline reconciles by event
+  id without duplicates). Disconnects release heartbeat/listener state.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

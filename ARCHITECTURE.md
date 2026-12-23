@@ -22,11 +22,33 @@ AXL node 4 :9005  execution-node  → A2A :8005
 
 Each AXL node has an independent ed25519 identity. The Stellar identity is a separate G-address linked to that peer through the account&apos;s `axl.peer_id` data entry.
 
+Registry discovery uses a short-lived snapshot (default 30 seconds, configured
+by `STELLAR_REGISTRY_TTL_MS`) indexed by public key and peer ID. Parallel peer
+lookups share one batched Horizon refresh, configuration changes invalidate the
+snapshot, and partial failures are reported on the snapshot. Demo agents are
+kept separate from configured identities and cannot authorize execution; stale
+or failed refreshes are not used for authorization.
+
 ## Stellar identity and discovery
 
 `STELLAR_AGENT_ACCOUNTS` lists the known testnet G-addresses. The registry loads each account from Horizon and decodes its base64 account data entries. Agent selection uses the resulting role and capability fields; UI labels and AXL routing use `agent.name` and `axl.peer_id`.
 
 The executor authorizes the upstream peer by resolving the peer ID back to a Stellar account and requiring `agent.role = evaluator`. Updating that account data entry changes the live policy without redeploying the application.
+
+## Durable task storage
+
+The Express backend keeps each task, its ordered coordination events, and its
+execution result together in `TASK_STORE_DIR` (default `.agentmesh/tasks`, or
+`/tmp/agentmesh-tasks` when `VERCEL` is set). Records are written with an atomic
+temporary-file rename. On startup, any task that was still active is marked
+`interrupted`, an explicit `task.interrupted` event is appended, and no payment
+is replayed automatically. Corrupt records and storage I/O failures are
+surfaced as storage errors.
+
+For deployments, set `TASK_STORE_DIR` to a persistent disk mount. A local
+ephemeral filesystem does not preserve records across restarts or instance
+spin-down, and the file repository assumes a single backend writer rather than
+a distributed database.
 
 ## Atomic execution and audit
 
@@ -57,6 +79,10 @@ Because payment and audit operations share one envelope, Stellar&apos;s transact
 - Missing or invalid signing configuration fails before submission.
 - Horizon rejection produces an `execution.failed` event.
 - A rejected risk decision completes without a payment transaction.
+- Fee lookup after confirmation is best effort: the receipt records the fee bid
+  (`feeSubmitted`) and the confirmed charged fee (`feeCharged`) in exact
+  stroops; a missing or failed lookup is marked unavailable and never causes a
+  second payment.
 
 ## Deployment
 

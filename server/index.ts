@@ -1,209 +1,222 @@
 import { config } from "dotenv";
-import express from "express";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import express, { type NextFunction, type Request, type Response } from "express";
 import { nanoid } from "nanoid";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { applyEventToRecord } from "@/lib/store/task-state";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import type {
   CoordinationEvent,
-  ExecutionResult,
   Task,
-  TaskCreateInput,
+  TaskRecord,
 } from "@/lib/types";
 import { TaskCreateInputSchema } from "@/lib/types";
+import {
+  TaskStorageError,
+  createTaskRepository,
+  type TaskRepository,
+} from "./task-repository";
 
 config({ path: ".env.local" });
 config();
 
 const ORCHESTRATOR = "orchestrator";
 const EXECUTOR = "execution-node";
-const app = express();
-app.use(express.json());
-app.use((_req, res, next) => {
-  res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Content-Type");
-  next();
-});
 
-type TaskRecord = {
-  task: Task;
-  events: CoordinationEvent[];
-  execution: ExecutionResult | null;
+type EventInput = Omit<CoordinationEvent, "id" | "timestamp">;
+export type EmitEvent = (event: EventInput) => CoordinationEvent;
+export type RunPipeline = (
+  taskId: string,
+  task: Task,
+  emit: EmitEvent
+) => Promise<void>;
+
+export type CreateAppOptions = {
+  repository: TaskRepository;
+  runPipeline?: RunPipeline;
+  checkLlmCredentials?: () => boolean;
+  now?: () => string;
 };
 
-const store = new Map<string, TaskRecord>();
-const sseClients = new Map<string, Set<(data: string) => void>>();
-
-function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
-  const full: CoordinationEvent = {
-    ...event,
-    id: nanoid(),
-    timestamp: new Date().toISOString(),
-  };
-  const record = store.get(full.taskId);
-  if (record) {
-    record.events.push(full);
-    record.task.updatedAt = full.timestamp;
-    updateStatus(record.task, full);
-    if (full.type === "execution.confirmed" && full.data) {
-      const data = full.data as Record<string, unknown>;
-      record.execution = {
-        taskId: full.taskId,
-        operationId: String(data.operationId ?? ""),
-        txHash: data.txHash as string | undefined,
-        ledger: data.ledger as number | undefined,
-        feeCharged: data.feeCharged as string | undefined,
-        status: "succeeded",
-        logs: (data.logs as string[]) ?? [],
-        chain: "stellar-testnet",
-        startedAt: full.timestamp,
-        completedAt: full.timestamp,
-      };
-    }
-  }
-  sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
+function hasLlmCredentials(): boolean {
+  return Boolean(
+    process.env.GROQ_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim()
+  );
 }
 
-function updateStatus(task: Task, event: CoordinationEvent): void {
-  switch (event.type) {
-    case "task.submitted":
-      task.status = "submitted";
-      break;
-    case "discovery.completed":
-      if (task.status === "submitted") task.status = "discovering";
-      break;
-    case "skill.invoked":
-      if (task.status === "submitted" || task.status === "discovering") {
-        task.status = "coordinating";
-      }
-      break;
-    case "skill.responded":
-      if (event.skill === "score_risk" && event.data) {
-        const data = event.data as Record<string, unknown>;
-        task.riskScore = data.risk_score as number | undefined;
-        task.riskDecision =
-          data.decision === "approved" || data.decision === "rejected"
-            ? data.decision
-            : undefined;
-        if (data.rationale) task.finalSummary = String(data.rationale);
-      }
-      break;
-    case "execution.requested":
-      task.status = "execution-pending";
-      break;
-    case "execution.confirmed": {
-      task.status = "execution-complete";
-      const data = event.data as Record<string, unknown> | undefined;
-      task.executionTxHash = data?.txHash as string | undefined;
-      task.executionLedger = data?.ledger as number | undefined;
-      break;
-    }
-    case "audit.recorded":
-      task.auditKey = (event.data?.auditKey as string | undefined) ??
-        event.payloadPreview?.split(" ")[0];
-      break;
-    case "execution.failed":
-      task.status = "failed";
-      break;
-    case "task.completed":
-      task.status = "execution-complete";
-      break;
+function respondStorageError(res: Response, error: unknown): void {
+  if (error instanceof TaskStorageError) {
+    console.error("[store]", error.message);
+    res.status(500).json({
+      error: "storage_error",
+      message: "The task store is unavailable. Check server storage configuration.",
+    });
+    return;
   }
-
-  if (event.fromAgent && !task.participants.includes(event.fromAgent)) {
-    task.participants.push(event.fromAgent);
-  }
+  console.error("[server]", error);
+  res.status(500).json({ error: "internal_error" });
 }
 
-app.get("/health", (_req, res) =>
-  res.json({ ok: true, network: "stellar-testnet", event: "Stellar Meridian 2026" })
-);
+export function createApp(options: CreateAppOptions): express.Express {
+  const { repository } = options;
+  const pipeline = options.runPipeline ?? runPipeline;
+  const checkLlmCredentials = options.checkLlmCredentials ?? hasLlmCredentials;
+  const now = options.now ?? (() => new Date().toISOString());
+  const sseClients = new Map<string, Set<(data: string) => void>>();
+  const app = express();
 
-app.get("/tasks", (_req, res) => {
-  const tasks = [...store.values()]
-    .map((record) => record.task)
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  res.json({ tasks });
-});
+  app.use(express.json());
+  app.use((_req, res, next) => {
+    res.header("Access-Control-Allow-Origin", "*");
+    res.header("Access-Control-Allow-Headers", "Content-Type");
+    next();
+  });
 
-app.get("/tasks/:id", (req, res) => {
-  const record = store.get(req.params.id);
-  if (!record) return res.status(404).json({ error: "not_found" });
-  return res.json(record);
-});
-
-app.post("/tasks", (req, res) => {
-  const parsed = TaskCreateInputSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
-  }
-
-  if (!process.env.GROQ_API_KEY?.trim() && !process.env.ANTHROPIC_API_KEY?.trim()) {
-    return res.status(503).json({
-      error: "Set GROQ_API_KEY or ANTHROPIC_API_KEY on the AgentMesh backend and restart it.",
+  function emit(event: EventInput): CoordinationEvent {
+    const full: CoordinationEvent = {
+      ...event,
+      id: nanoid(),
+      timestamp: now(),
+    };
+    repository.update(full.taskId, (record) => {
+      applyEventToRecord(record, full);
     });
+    sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
+    return full;
   }
 
-  const input: TaskCreateInput = parsed.data;
-  const id = nanoid(8);
-  const now = new Date().toISOString();
-  const task: Task = {
-    id,
-    title: input.title,
-    prompt: input.prompt,
-    category: input.category,
-    status: "submitted",
-    createdAt: now,
-    updatedAt: now,
-    participants: [],
-  };
-  store.set(id, {
-    task,
-    events: [
-      {
-        id: `${id}-init`,
-        taskId: id,
-        type: "task.submitted",
-        timestamp: now,
-        layer: "system",
-        payloadPreview: `New ${input.category} task accepted`,
-      },
-    ],
-    execution: null,
+  app.get("/health", (_req, res) =>
+    res.json({ ok: true, network: "stellar-testnet", event: "Stellar Meridian 2026" })
+  );
+
+  app.get("/tasks", (_req, res) => {
+    try {
+      const tasks = repository.list().map((record) => record.task);
+      res.json({ tasks });
+    } catch (error) {
+      respondStorageError(res, error);
+    }
   });
-  res.status(201).json({ task });
-  runPipeline(id, task).catch((error) => {
-    console.error("[pipeline]", error);
-    emit({
-      taskId: id,
-      type: "execution.failed",
-      fromAgent: ORCHESTRATOR,
-      layer: "system",
-      payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
+
+  app.get("/tasks/:id", (req, res) => {
+    try {
+      const record = repository.get(req.params.id);
+      if (!record) return res.status(404).json({ error: "not_found" });
+      return res.json(record);
+    } catch (error) {
+      return respondStorageError(res, error);
+    }
+  });
+
+  app.post("/tasks", (req, res) => {
+    const parsed = TaskCreateInputSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
+    }
+
+    if (!checkLlmCredentials()) {
+      return res.status(503).json({
+        error: "Set GROQ_API_KEY or ANTHROPIC_API_KEY on the AgentMesh backend and restart it.",
+      });
+    }
+
+    const input = parsed.data;
+    const id = nanoid(8);
+    const timestamp = now();
+    const task: Task = {
+      id,
+      title: input.title,
+      prompt: input.prompt,
+      category: input.category,
+      status: "submitted",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      participants: [],
+    };
+    const record: TaskRecord = {
+      task,
+      events: [
+        {
+          id: `${id}-init`,
+          taskId: id,
+          type: "task.submitted",
+          timestamp,
+          layer: "system",
+          payloadPreview: `New ${input.category} task accepted`,
+        },
+      ],
+      execution: null,
+    };
+    try {
+      repository.create(record);
+    } catch (error) {
+      return respondStorageError(res, error);
+    }
+    res.status(201).json({ task });
+    void Promise.resolve()
+      .then(() => pipeline(id, task, emit))
+      .catch((error) => {
+        console.error("[pipeline]", error);
+        try {
+          emit({
+            taskId: id,
+            type: "execution.failed",
+            fromAgent: ORCHESTRATOR,
+            layer: "system",
+            payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
+          });
+        } catch (emitError) {
+          console.error("[pipeline] could not persist failure event:", emitError);
+        }
+      });
+  });
+
+  app.get("/stream/:taskId", (req, res) => {
+    const { taskId } = req.params;
+    let record: TaskRecord | undefined;
+    try {
+      record = repository.get(taskId);
+    } catch (error) {
+      return respondStorageError(res, error);
+    }
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    for (const event of record?.events ?? []) {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    }
+    const send = (data: string) => res.write(`data: ${data}\n\n`);
+    if (!sseClients.has(taskId)) sseClients.set(taskId, new Set());
+    sseClients.get(taskId)?.add(send);
+    const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
+    req.on("close", () => {
+      clearInterval(ping);
+      sseClients.get(taskId)?.delete(send);
+      if (sseClients.get(taskId)?.size === 0) sseClients.delete(taskId);
     });
   });
-});
 
-app.get("/stream/:taskId", (req, res) => {
-  const { taskId } = req.params;
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache");
-  res.setHeader("Connection", "keep-alive");
-  for (const event of store.get(taskId)?.events ?? []) {
-    res.write(`data: ${JSON.stringify(event)}\n\n`);
-  }
-  const send = (data: string) => res.write(`data: ${data}\n\n`);
-  if (!sseClients.has(taskId)) sseClients.set(taskId, new Set());
-  sseClients.get(taskId)?.add(send);
-  const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
-  req.on("close", () => {
-    clearInterval(ping);
-    sseClients.get(taskId)?.delete(send);
-  });
-});
+  app.use(
+    (error: unknown, _req: Request, res: Response, next: NextFunction) => {
+      if (res.headersSent) {
+        next(error);
+        return;
+      }
+      respondStorageError(res, error);
+    }
+  );
 
-async function runPipeline(taskId: string, task: Task): Promise<void> {
+  return app;
+}
+
+export async function runPipeline(
+  taskId: string,
+  task: Task,
+  emit: EmitEvent
+): Promise<void> {
   emit({
     taskId,
     type: "discovery.completed",
@@ -315,6 +328,10 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       riskDecision: "approved",
       outcome: "Agent risk policy approved Stellar Testnet settlement",
     });
+    const chargedLog =
+      result.feeCharged !== undefined
+        ? `fee charged ${result.feeCharged} stroops`
+        : "fee charged unavailable";
     emit({
       taskId,
       type: "execution.confirmed",
@@ -325,10 +342,16 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
         operationId: result.operationId,
         txHash: result.txHash,
         ledger: result.ledger,
+        feeSubmitted: result.feeSubmitted,
         feeCharged: result.feeCharged,
+        feeChargedUnavailable: result.feeChargedUnavailable,
+        feeLookupError: result.feeLookupError,
+        status: "succeeded",
         logs: [
           `payment ${result.amountXlm} XLM`,
           `audit key ${result.auditKey}`,
+          `fee submitted ${result.feeSubmitted} stroops`,
+          chargedLog,
           `ledger ${result.ledger}`,
         ],
       },
@@ -363,7 +386,28 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   }
 }
 
-const port = process.env.PORT ?? 4000;
-app.listen(port, () =>
-  console.log(`[server] AgentMesh Stellar Testnet backend on :${port}`)
-);
+function startServer(): void {
+  const repository = createTaskRepository();
+  try {
+    repository.initialize();
+  } catch (error) {
+    console.error(
+      "[server] Task storage initialization failed:",
+      error instanceof Error ? error.message : error
+    );
+    process.exit(1);
+  }
+  const app = createApp({ repository });
+  const port = process.env.PORT ?? 4000;
+  app.listen(port, () =>
+    console.log(`[server] AgentMesh Stellar Testnet backend on :${port}`)
+  );
+}
+
+const isMain =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isMain) {
+  startServer();
+}

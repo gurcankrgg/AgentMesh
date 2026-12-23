@@ -60,6 +60,7 @@ const STATUS_BADGE: Record<
   "execution-pending": { label: "Execution pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
+  interrupted: { label: "Interrupted", variant: "warning" },
 };
 
 function getProgressMessage(task: Task, events: CoordinationEvent[]) {
@@ -145,7 +146,10 @@ export function TaskDetailClient({
               operationId: (d?.operationId as string) ?? "stellar-payment",
               txHash: d?.txHash as string | undefined,
               ledger: d?.ledger as number | undefined,
+              feeSubmitted: d?.feeSubmitted as string | undefined,
               feeCharged: d?.feeCharged as string | undefined,
+              feeChargedUnavailable: d?.feeChargedUnavailable as boolean | undefined,
+              feeLookupError: d?.feeLookupError as string | undefined,
               status: "succeeded",
               logs: (d?.logs as string[]) ?? [],
               chain: "stellar-testnet",
@@ -161,6 +165,10 @@ export function TaskDetailClient({
             next.auditKey = event.payloadPreview?.split(" ")[0];
           }
           if (event.type === "execution.failed") next.status = "failed";
+          if (event.type === "task.interrupted") {
+            next.status = "interrupted";
+            next.interruptedAt = event.timestamp;
+          }
           if (
             event.fromAgent &&
             !next.participants.includes(event.fromAgent)

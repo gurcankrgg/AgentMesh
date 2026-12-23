@@ -8,7 +8,7 @@
 import "dotenv/config";
 import { AgentRunner } from "@/agents/shared/runner";
 import { AXLClient } from "@/lib/axl/client";
-import { discoverAgents } from "@/lib/stellar/registry";
+import { getConfiguredRegistrySnapshot } from "@/lib/stellar/registry";
 import { scoreRisk, decideGoNoGo } from "./skills";
 
 const AGENT_NAME = "risk-sentinel";
@@ -61,7 +61,7 @@ async function forwardToExecution(
   riskResult: Record<string, unknown>
 ) {
   try {
-    const agents = await discoverAgents();
+    const { agents } = await getConfiguredRegistrySnapshot();
     const execAgent = agents.find((a) => a.role === "executor");
     const evaluator = agents.find((a) => a.role === "evaluator");
     if (!execAgent?.axlPeerId) {

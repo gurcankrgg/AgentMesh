@@ -109,7 +109,7 @@ export const MOCK_EVENTS_DEMO: CoordinationEvent[] = [
   {
     ...event("evt-09", "execution.confirmed", "stellar", `Transaction ${DEMO_TX.slice(0, 12)}… confirmed`, 2),
     fromAgent: "execution-node",
-    data: { txHash: DEMO_TX, ledger: 1_234_567, feeCharged: "400" },
+    data: { txHash: DEMO_TX, ledger: 1_234_567, feeSubmitted: "400", feeCharged: "400", status: "succeeded" },
   },
   event("evt-10", "audit.recorded", "stellar", "audit.demo recorded as SHA-256 account data", 1.5),
   event("evt-11", "task.completed", "system", "Task completed end-to-end", 1),
@@ -121,7 +121,8 @@ export const MOCK_EXECUTION_DEMO: ExecutionResult = {
   status: "succeeded",
   txHash: DEMO_TX,
   ledger: 1_234_567,
-  feeCharged: "400 stroops",
+  feeSubmitted: "400",
+  feeCharged: "400",
   chain: "stellar-testnet",
   startedAt: new Date(Date.now() - 1000 * 60 * 4).toISOString(),
   completedAt: new Date(Date.now() - 1000 * 60 * 2).toISOString(),

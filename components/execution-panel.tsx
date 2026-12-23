@@ -28,7 +28,13 @@ const EXECUTION_PLACEHOLDER: Partial<Record<Task["status"], string>> = {
   "execution-pending": "Awaiting the Stellar Testnet transaction receipt.",
   "execution-complete": "Task completed without a Stellar transaction.",
   failed: "Task ended without a confirmed Stellar transaction.",
+  interrupted:
+    "The backend restarted while this task was active. No payment was replayed automatically.",
 };
+
+function formatFeeStroops(value: string): string {
+  return /^\d+$/.test(value) ? `${value} stroops` : value;
+}
 
 export function ExecutionPanel({
   execution,
@@ -114,11 +120,25 @@ export function ExecutionPanel({
                 <span className="font-mono">{execution.ledger}</span>
               </Field>
             )}
-            {execution.feeCharged && (
-              <Field label="fee charged">
-                <span className="font-mono">{execution.feeCharged}</span>
+            {execution.feeSubmitted !== undefined && (
+              <Field label="fee submitted">
+                <span className="font-mono">
+                  {formatFeeStroops(execution.feeSubmitted)}
+                </span>
               </Field>
             )}
+            {execution.feeCharged !== undefined ? (
+              <Field label="fee charged">
+                <span className="font-mono">
+                  {formatFeeStroops(execution.feeCharged)}
+                </span>
+              </Field>
+            ) : execution.feeChargedUnavailable ||
+              execution.feeSubmitted !== undefined ? (
+              <Field label="fee charged">
+                <span className="font-mono text-warning">unavailable</span>
+              </Field>
+            ) : null}
           </div>
 
           {execution.logs.length > 0 && (

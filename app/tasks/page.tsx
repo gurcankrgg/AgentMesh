@@ -94,7 +94,7 @@ export default function TasksPage() {
 function StatusIcon({ status }: { status: Task["status"] }) {
   if (status === "execution-complete")
     return <CheckCircle className="h-4 w-4 text-success shrink-0" />;
-  if (status === "failed")
+  if (status === "failed" || status === "interrupted")
     return <XCircle className="h-4 w-4 text-danger shrink-0" />;
   if (status === "submitted")
     return <Clock className="h-4 w-4 text-foreground-dim shrink-0" />;
@@ -106,5 +106,7 @@ function StatusBadge({ status }: { status: Task["status"] }) {
     return <Badge variant="success" className="text-xs">complete</Badge>;
   if (status === "failed")
     return <Badge variant="danger" className="text-xs">failed</Badge>;
+  if (status === "interrupted")
+    return <Badge variant="warning" className="text-xs">interrupted</Badge>;
   return <Badge variant="outline" className="text-xs capitalize">{status}</Badge>;
 }

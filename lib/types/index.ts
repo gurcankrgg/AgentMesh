@@ -44,6 +44,7 @@ export const TaskStatusSchema = z.enum([
   "execution-pending",
   "execution-complete",
   "failed",
+  "interrupted",
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
@@ -62,6 +63,7 @@ export const TaskSchema = z.object({
   executionLedger: z.number().optional(),
   auditKey: z.string().optional(),
   finalSummary: z.string().optional(),
+  interruptedAt: z.string().optional(),
 });
 export type Task = z.infer<typeof TaskSchema>;
 
@@ -85,6 +87,7 @@ export const CoordinationEventTypeSchema = z.enum([
   "execution.failed",
   "audit.recorded",
   "task.completed",
+  "task.interrupted",
 ]);
 export type CoordinationEventType = z.infer<typeof CoordinationEventTypeSchema>;
 
@@ -119,7 +122,10 @@ export const ExecutionResultSchema = z.object({
   status: ExecutionStatusSchema,
   txHash: z.string().optional(),
   ledger: z.number().optional(),
+  feeSubmitted: z.string().optional(),
   feeCharged: z.string().optional(),
+  feeChargedUnavailable: z.boolean().optional(),
+  feeLookupError: z.string().optional(),
   chain: z.literal("stellar-testnet").default("stellar-testnet"),
   startedAt: z.string(),
   completedAt: z.string().optional(),
@@ -127,6 +133,13 @@ export const ExecutionResultSchema = z.object({
   errorMessage: z.string().optional(),
 });
 export type ExecutionResult = z.infer<typeof ExecutionResultSchema>;
+
+export const TaskRecordSchema = z.object({
+  task: TaskSchema,
+  events: z.array(CoordinationEventSchema).default([]),
+  execution: ExecutionResultSchema.nullable().default(null),
+});
+export type TaskRecord = z.infer<typeof TaskRecordSchema>;
 
 export const TopologyPeerSchema = z.object({
   peerId: z.string(),

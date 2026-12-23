@@ -26,7 +26,7 @@ After a task reaches `execution-complete`, open its transaction hash at:
 https://stellar.expert/explorer/testnet/tx/<transaction-hash>
 ```
 
-The transaction contains the native payment plus the `audit.<task-id>.*` account data operations.
+The transaction contains the native payment plus the `audit.<task-id>.*` account data operations. The task receipt records the submitted fee bid separately from the fee actually charged in stroops; if fee lookup is unavailable, the receipt marks the charge unavailable and does not resubmit the payment.
 
 Verified Meridian smoke transaction:
 

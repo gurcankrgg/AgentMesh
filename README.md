@@ -31,7 +31,7 @@ Built for **Stellar Meridian 2026**. Stellar provides the agent registry, native
 | Stellar settlement | Public successful transaction with one payment and three audit entries | Testnet and one-stroop smoke value only |
 | Agent discovery | Horizon account data resolves configured roles and capabilities | The configured account list is still a trust root |
 | AXL transport | Local four-node encrypted mesh demo | Optional; hosted dashboard uses the direct pipeline fallback |
-| Persistence | Transaction receipt persists on Stellar | Task timeline is in memory and clears on restart |
+| Persistence | Transaction receipt persists on Stellar; task, events, and execution record persist in the configured file store | Active tasks are marked `interrupted` after restart; payments are not replayed automatically |
 | Maintenance | Typecheck, lint, unit test, production build, dependency audit, and Go tests in CI | Single-maintainer project with no production adoption claim |
 
 ## From task to transaction
@@ -103,7 +103,7 @@ flowchart LR
     H --> L["Stellar Testnet ledger"]
 ```
 
-Express runs the dashboard workflow, invokes the skills directly, and streams their progress through Server-Sent Events. The agent registry and settlement client use the Stellar SDK to read Horizon account data and submit signed transactions. The task timeline lives in backend memory and clears on restart. The transaction receipt is recorded on Stellar Testnet.
+Express runs the dashboard workflow, invokes the skills directly, and streams their progress through Server-Sent Events. The agent registry and settlement client use the Stellar SDK to read Horizon account data and submit signed transactions. The task timeline, events, and execution record are persisted together in the configured file store; active tasks are marked interrupted after a restart and payments are never replayed automatically. The transaction receipt is recorded on Stellar Testnet.
 
 ### Stellar agent registry
 
@@ -115,6 +115,36 @@ Each configured agent has a Stellar G-address. The roster comes from `STELLAR_AG
 | `agent.role` | Researcher, evaluator, or executor selection |
 | `agent.capabilities` and `agent.skills` | Advertised capabilities and skill names |
 | `axl.peer_id` | Mapping a Stellar account to a peer in the AXL mesh |
+
+### Durable task storage and deployment
+
+The Express API stores each task, its ordered events, and its execution record
+in one JSON file under `TASK_STORE_DIR`. Writes use a temporary file and atomic
+rename so task records update together. On startup, any task that was still
+active is marked `interrupted` with an explicit event; the backend never
+replays a payment automatically. Storage read, validation, or write failures
+are surfaced as storage errors instead of being silently dropped.
+
+The default `.agentmesh/tasks` directory is local to the backend process and is
+suitable for development and temporary test runs. For a deployment such as
+Render, point `TASK_STORE_DIR` at a persistent disk mount so records survive
+restarts and deploys. An ephemeral filesystem loses records when the instance
+restarts or spins down. The file repository is intended for a single backend
+instance; it is not a distributed multi-writer database.
+
+### Registry snapshots and fees
+
+Agent discovery shares a short-lived registry snapshot indexed by Stellar
+account and AXL peer ID. Parallel peer lookups coalesce into one Horizon batch,
+configuration changes invalidate the snapshot, and partial failures remain
+visible on the snapshot. Demo agents are kept separate and cannot authorize an
+evaluator.
+
+Execution receipts record the submitted fee bid (`feeSubmitted`) separately
+from the fee actually charged (`feeCharged`), both as exact stroops read from the
+confirmed Horizon transaction. A zero charged fee is preserved, an unavailable
+fee lookup is marked as unavailable, and a failed fee lookup never triggers
+another payment. Older receipts with only `feeCharged` remain readable.
 
 ### AXL mesh demo
 
@@ -160,6 +190,8 @@ protocol boundary, not a documentation disclaimer added after the fact.
 | `STELLAR_EXECUTION_DESTINATION` | Recipient G-address, set to the orchestrator account by bootstrap |
 | `STELLAR_EXECUTION_AMOUNT_XLM` | Payment amount, defaulting to `0.0000001` |
 | `STELLAR_HORIZON_URL` | Horizon endpoint, defaulting to public Stellar Testnet |
+| `STELLAR_REGISTRY_TTL_MS` | Registry snapshot lifetime in milliseconds, defaulting to `30000` |
+| `TASK_STORE_DIR` | Directory for durable task records; defaults to `.agentmesh/tasks` (`/tmp/agentmesh-tasks` when `VERCEL` is set) |
 | `GROQ_API_KEY` or `ANTHROPIC_API_KEY` | LLM provider credentials for research and evaluation |
 | `BACKEND_URL` | Express base URL used by Next.js, defaulting to `http://localhost:4000` |
 
@@ -200,7 +232,7 @@ evidence should precede stronger claims.
 
 Current priorities:
 
-- [ ] durable, restart-safe task and event persistence;
+- [x] durable, restart-safe task and event persistence;
 - [ ] execution idempotency and replay protection;
 - [ ] adversarial model-output and authorization tests;
 - [ ] key rotation and incident-response runbooks;

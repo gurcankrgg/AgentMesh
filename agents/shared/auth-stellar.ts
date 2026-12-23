@@ -1,9 +1,19 @@
-import { discoverAgents } from "@/lib/stellar/registry";
+import { findConfiguredAgentByPeerId } from "@/lib/stellar/registry";
+import type { Agent } from "@/lib/types";
 
-export async function isAuthorizedEvaluator(fromPeerId: string): Promise<boolean> {
+export type EvaluatorRegistryLookup = {
+  findConfiguredAgentByPeerId(peerId: string): Promise<Agent | undefined>;
+};
+
+export async function isAuthorizedEvaluator(
+  fromPeerId: string,
+  registry?: EvaluatorRegistryLookup
+): Promise<boolean> {
   try {
-    const agents = await discoverAgents();
-    const agent = agents.find((candidate) => candidate.axlPeerId === fromPeerId);
+    if (!fromPeerId) return false;
+    const agent = registry
+      ? await registry.findConfiguredAgentByPeerId(fromPeerId)
+      : await findConfiguredAgentByPeerId(fromPeerId);
     console.log(
       `[auth] peer ${fromPeerId.slice(0, 12)}… → ${agent?.name ?? "none"} role=${agent?.role ?? "none"}`
     );

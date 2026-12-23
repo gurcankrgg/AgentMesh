@@ -51,6 +51,10 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
     outcome: "Agent risk policy approved Stellar Testnet settlement",
   });
 
+  const chargedLog =
+    result.feeCharged !== undefined
+      ? `fee charged ${result.feeCharged} stroops`
+      : "fee charged unavailable";
   emit({
     taskId,
     type: "execution.confirmed",
@@ -61,13 +65,18 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
       operationId: result.operationId,
       txHash: result.txHash,
       ledger: result.ledger,
+      feeSubmitted: result.feeSubmitted,
       feeCharged: result.feeCharged,
+      feeChargedUnavailable: result.feeChargedUnavailable,
+      feeLookupError: result.feeLookupError,
       status: "succeeded",
       logs: [
         `source ${result.sourceAccount}`,
         `destination ${result.destinationAccount}`,
         `payment ${result.amountXlm} XLM`,
         `audit key ${result.auditKey}`,
+        `fee submitted ${result.feeSubmitted} stroops`,
+        chargedLog,
         `ledger ${result.ledger}`,
       ],
     },

@@ -11,7 +11,7 @@
 import "dotenv/config";
 import { AgentRunner } from "@/agents/shared/runner";
 import { AXLClient } from "@/lib/axl/client";
-import { discoverAgents } from "@/lib/stellar/registry";
+import { getConfiguredRegistrySnapshot } from "@/lib/stellar/registry";
 import { analyzeToken, gatherContext } from "./skills";
 
 const AGENT_NAME = "research-alpha";
@@ -81,7 +81,7 @@ async function forwardToRisk(
   fromPeerId?: string
 ) {
   try {
-    const agents = await discoverAgents();
+    const { agents } = await getConfiguredRegistrySnapshot();
     const riskAgent = agents.find((a) => a.role === "evaluator");
     if (!riskAgent?.axlPeerId) {
       console.warn("[research-alpha] No risk agent found — skipping forward");

@@ -10,6 +10,13 @@ import {
   TransactionBuilder,
 } from "@stellar/stellar-sdk";
 import { STELLAR_TESTNET } from "./config";
+import {
+  DEFAULT_LOOKUP_BUDGET,
+  definitiveRejection,
+  lookupTransaction,
+  SettlementRejectedError,
+  type LookupBudget,
+} from "./reconcile";
 
 export type SettlementRequest = {
   taskId: string;
@@ -21,34 +28,53 @@ export type SettlementRequest = {
   outcome: string;
 };
 
-export type SettlementResult = {
+/** Known as soon as the transaction is signed, before it is submitted. */
+export type SignedSettlement = {
   operationId: string;
   txHash: string;
-  ledger: number;
-  feeCharged: string;
   auditKey: string;
   sourceAccount: string;
   destinationAccount: string;
   amountXlm: string;
 };
 
+export type SettlementResult = SignedSettlement &
+  (
+    | { status: "confirmed"; ledger: number; feeCharged: string }
+    | { status: "unresolved"; reason: string }
+  );
+
 export class StellarTestnetClient {
   private readonly server: Horizon.Server;
   private readonly signer: Keypair;
 
-  constructor(secret: string, horizonUrl = STELLAR_TESTNET.horizonUrl) {
+  constructor(
+    secret: string,
+    horizonUrl = STELLAR_TESTNET.horizonUrl,
+    private readonly lookupBudget: LookupBudget = DEFAULT_LOOKUP_BUDGET,
+    server?: Horizon.Server
+  ) {
     if (!secret) {
       throw new Error("STELLAR_EXECUTOR_SECRET is required for testnet execution");
     }
     this.signer = Keypair.fromSecret(secret);
-    this.server = new Horizon.Server(horizonUrl);
+    this.server = server ?? new Horizon.Server(horizonUrl);
   }
 
   get publicKey(): string {
     return this.signer.publicKey();
   }
 
-  async settleAndRecordAudit(request: SettlementRequest): Promise<SettlementResult> {
+  /**
+   * Signs and submits exactly one transaction. `onSigned` runs before submission
+   * so the caller can retain the hash. An ambiguous response is followed only by
+   * read-only lookups of that hash. Throws SettlementRejectedError when Horizon
+   * proves the transaction failed.
+   */
+  async settleAndRecordAudit(
+    request: SettlementRequest,
+    onSigned?: (signed: SignedSettlement) => void | Promise<void>
+  ): Promise<SettlementResult> {
     if (!StrKey.isValidEd25519PublicKey(request.destination)) {
       throw new Error("STELLAR_EXECUTION_DESTINATION must be a valid G... account");
     }
@@ -98,21 +124,41 @@ export class StellarTestnetClient {
       .build();
 
     transaction.sign(this.signer);
-    const result = await this.server.submitTransaction(transaction);
-    if (!result.successful) {
-      throw new Error(`Stellar transaction ${result.hash} was not successful`);
-    }
-
-    return {
+    const signed: SignedSettlement = {
       operationId: auditKey,
-      txHash: result.hash,
-      ledger: result.ledger,
-      feeCharged: transaction.fee,
+      txHash: Buffer.from(transaction.hash()).toString("hex"),
       auditKey,
       sourceAccount: this.publicKey,
       destinationAccount: request.destination,
       amountXlm: request.amountXlm,
     };
+    await onSigned?.(signed);
+
+    try {
+      const result = await this.server.submitTransaction(transaction);
+      if (result.hash === signed.txHash && result.successful === true) {
+        return {
+          ...signed,
+          status: "confirmed",
+          ledger: result.ledger,
+          feeCharged: transaction.fee,
+        };
+      }
+      // Anything else is not proof of the outcome; ask the ledger instead.
+    } catch (error) {
+      const reason = definitiveRejection(error);
+      if (reason) throw new SettlementRejectedError(signed.txHash, reason);
+    }
+
+    const outcome = await lookupTransaction(
+      this.server,
+      signed.txHash,
+      this.lookupBudget
+    );
+    if (outcome.status === "rejected") {
+      throw new SettlementRejectedError(signed.txHash, outcome.reason);
+    }
+    return { ...signed, ...outcome };
   }
 }
 

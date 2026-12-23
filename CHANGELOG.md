@@ -3,6 +3,19 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- `confirmation-pending` task and receipt status with a manual, read-only
+  status refresh.
+
+### Fixed
+
+- An ambiguous Horizon response no longer reports a payment as failed. The
+  transaction hash is retained before the single submission and reconciled with
+  a bounded lookup.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

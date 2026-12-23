@@ -7,6 +7,7 @@ import {
   type CoordinationEvent,
   type ExecutionResult,
 } from "@/lib/types";
+import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
 
 // Vercel: filesystem is read-only except /tmp
 const DB_PATH = process.env.VERCEL
@@ -58,6 +59,8 @@ export function updateTaskFromEvent(event: CoordinationEvent): void {
   const record = db[event.taskId];
   if (!record) return;
   const task = record.task;
+  record.execution = reduceExecution(record.execution, event);
+  Object.assign(task, executionTaskPatch(task, event));
 
   switch (event.type) {
     case "task.submitted":
@@ -69,20 +72,6 @@ export function updateTaskFromEvent(event: CoordinationEvent): void {
     case "skill.invoked":
       if (task.status === "submitted" || task.status === "discovering")
         task.status = "coordinating";
-      break;
-    case "execution.requested":
-      task.status = "execution-pending";
-      break;
-    case "execution.confirmed":
-      if (event.data) {
-        const d = event.data as Record<string, unknown>;
-        task.executionTxHash = d.txHash as string | undefined;
-        task.executionLedger = d.ledger as number | undefined;
-      }
-      task.status = "execution-complete";
-      break;
-    case "execution.failed":
-      task.status = "failed";
       break;
     case "audit.recorded":
       task.auditKey = event.payloadPreview?.split(" ")[0];

@@ -1,8 +1,13 @@
 import { config } from "dotenv";
 import express from "express";
 import { nanoid } from "nanoid";
+import { Horizon } from "@stellar/stellar-sdk";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { STELLAR_TESTNET } from "@/lib/stellar/config";
+import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
+import type { LookupOutcome } from "@/lib/stellar/reconcile";
+import { refreshExecution, settleWithEvents } from "@/lib/stellar/settlement";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import type {
@@ -34,6 +39,7 @@ type TaskRecord = {
 
 const store = new Map<string, TaskRecord>();
 const sseClients = new Map<string, Set<(data: string) => void>>();
+const refreshes = new Map<string, Promise<LookupOutcome | null>>();
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   const full: CoordinationEvent = {
@@ -46,26 +52,13 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
     record.events.push(full);
     record.task.updatedAt = full.timestamp;
     updateStatus(record.task, full);
-    if (full.type === "execution.confirmed" && full.data) {
-      const data = full.data as Record<string, unknown>;
-      record.execution = {
-        taskId: full.taskId,
-        operationId: String(data.operationId ?? ""),
-        txHash: data.txHash as string | undefined,
-        ledger: data.ledger as number | undefined,
-        feeCharged: data.feeCharged as string | undefined,
-        status: "succeeded",
-        logs: (data.logs as string[]) ?? [],
-        chain: "stellar-testnet",
-        startedAt: full.timestamp,
-        completedAt: full.timestamp,
-      };
-    }
+    record.execution = reduceExecution(record.execution, full);
   }
   sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
 }
 
 function updateStatus(task: Task, event: CoordinationEvent): void {
+  Object.assign(task, executionTaskPatch(task, event));
   switch (event.type) {
     case "task.submitted":
       task.status = "submitted";
@@ -89,22 +82,9 @@ function updateStatus(task: Task, event: CoordinationEvent): void {
         if (data.rationale) task.finalSummary = String(data.rationale);
       }
       break;
-    case "execution.requested":
-      task.status = "execution-pending";
-      break;
-    case "execution.confirmed": {
-      task.status = "execution-complete";
-      const data = event.data as Record<string, unknown> | undefined;
-      task.executionTxHash = data?.txHash as string | undefined;
-      task.executionLedger = data?.ledger as number | undefined;
-      break;
-    }
     case "audit.recorded":
       task.auditKey = (event.data?.auditKey as string | undefined) ??
         event.payloadPreview?.split(" ")[0];
-      break;
-    case "execution.failed":
-      task.status = "failed";
       break;
     case "task.completed":
       task.status = "execution-complete";
@@ -131,6 +111,27 @@ app.get("/tasks/:id", (req, res) => {
   const record = store.get(req.params.id);
   if (!record) return res.status(404).json({ error: "not_found" });
   return res.json(record);
+});
+
+/* Read-only: looks up the original transaction hash and never submits. */
+app.post("/tasks/:id/refresh", async (req, res) => {
+  const { id } = req.params;
+  const record = store.get(id);
+  if (!record) return res.status(404).json({ error: "not_found" });
+
+  // Concurrent refreshes share one lookup so that a result is recorded once.
+  let refresh = refreshes.get(id);
+  if (!refresh && record.execution) {
+    refresh = refreshExecution(
+      new Horizon.Server(STELLAR_TESTNET.horizonUrl),
+      record.execution,
+      EXECUTOR,
+      emit
+    ).finally(() => refreshes.delete(id));
+    refreshes.set(id, refresh);
+  }
+  const outcome = (await refresh) ?? null;
+  return res.json({ ...record, outcome });
 });
 
 app.post("/tasks", (req, res) => {
@@ -306,52 +307,20 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       process.env.STELLAR_EXECUTOR_SECRET ?? "",
       process.env.STELLAR_HORIZON_URL
     );
-    const result = await client.settleAndRecordAudit({
-      taskId,
-      destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
-      amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
-      participants: [researcher.name, evaluator.name, executor.name],
-      riskScore: risk.risk_score as number | undefined,
-      riskDecision: "approved",
-      outcome: "Agent risk policy approved Stellar Testnet settlement",
-    });
-    emit({
-      taskId,
-      type: "execution.confirmed",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `tx ${result.txHash.slice(0, 14)}… confirmed in ledger ${result.ledger}`,
-      data: {
-        operationId: result.operationId,
-        txHash: result.txHash,
-        ledger: result.ledger,
-        feeCharged: result.feeCharged,
-        logs: [
-          `payment ${result.amountXlm} XLM`,
-          `audit key ${result.auditKey}`,
-          `ledger ${result.ledger}`,
-        ],
+    await settleWithEvents(
+      client,
+      {
+        taskId,
+        destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
+        amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
+        participants: [researcher.name, evaluator.name, executor.name],
+        riskScore: risk.risk_score as number | undefined,
+        riskDecision: "approved",
+        outcome: "Agent risk policy approved Stellar Testnet settlement",
       },
-    });
-    emit({
-      taskId,
-      type: "audit.recorded",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `${result.auditKey} recorded with SHA-256 digest`,
-      data: { auditKey: result.auditKey, txHash: result.txHash },
-    });
-    emit({
-      taskId,
-      type: "task.completed",
-      layer: "system",
-      payloadPreview: "Stellar Testnet execution pipeline complete",
-      data: {
-        auditKey: result.auditKey,
-        txHash: result.txHash,
-        ledger: result.ledger,
-      },
-    });
+      EXECUTOR,
+      emit
+    );
   } catch (error) {
     emit({
       taskId,

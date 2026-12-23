@@ -22,6 +22,7 @@ import { ExecutionPanel } from "@/components/execution-panel";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
 import { AGENT_MESH } from "@/lib/constants";
+import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
 import type {
   CoordinationEvent,
   ExecutionResult,
@@ -58,6 +59,7 @@ const STATUS_BADGE: Record<
   discovering: { label: "Discovering agents", variant: "stellar" },
   coordinating: { label: "Agents coordinating", variant: "gensyn" },
   "execution-pending": { label: "Execution pending", variant: "warning" },
+  "confirmation-pending": { label: "Confirmation pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
 };
@@ -119,7 +121,8 @@ export function TaskDetailClient({
           if (previous.events.some((entry) => entry.id === event.id)) return previous;
 
           const next = { ...previous.task, updatedAt: event.timestamp };
-          let nextExecution = previous.execution;
+          Object.assign(next, executionTaskPatch(next, event));
+          const nextExecution = reduceExecution(previous.execution, event);
           if (event.type === "discovery.completed" && next.status === "submitted")
             next.status = "discovering";
           if (
@@ -133,25 +136,6 @@ export function TaskDetailClient({
             if (d.decision === "approved" || d.decision === "rejected") next.riskDecision = d.decision;
             if (d.rationale) next.finalSummary = d.rationale as string;
           }
-          if (event.type === "execution.requested")
-            next.status = "execution-pending";
-          if (event.type === "execution.confirmed") {
-            next.status = "execution-complete";
-            const d = event.data as Record<string, unknown> | undefined;
-            if (d?.txHash) next.executionTxHash = d.txHash as string;
-            if (d?.ledger) next.executionLedger = d.ledger as number;
-            nextExecution = {
-              taskId: task.id,
-              operationId: (d?.operationId as string) ?? "stellar-payment",
-              txHash: d?.txHash as string | undefined,
-              ledger: d?.ledger as number | undefined,
-              feeCharged: d?.feeCharged as string | undefined,
-              status: "succeeded",
-              logs: (d?.logs as string[]) ?? [],
-              chain: "stellar-testnet",
-              startedAt: event.timestamp,
-            };
-          }
           if (event.type === "task.completed") {
             next.status = "execution-complete";
             const d = event.data as Record<string, unknown> | undefined;
@@ -160,7 +144,6 @@ export function TaskDetailClient({
           if (event.type === "audit.recorded") {
             next.auditKey = event.payloadPreview?.split(" ")[0];
           }
-          if (event.type === "execution.failed") next.status = "failed";
           if (
             event.fromAgent &&
             !next.participants.includes(event.fromAgent)

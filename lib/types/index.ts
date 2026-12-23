@@ -42,6 +42,7 @@ export const TaskStatusSchema = z.enum([
   "discovering",
   "coordinating",
   "execution-pending",
+  "confirmation-pending",
   "execution-complete",
   "failed",
 ]);
@@ -81,6 +82,8 @@ export const CoordinationEventTypeSchema = z.enum([
   "skill.responded",
   "stellar.authorized",
   "execution.requested",
+  "execution.signed",
+  "execution.unresolved",
   "execution.confirmed",
   "execution.failed",
   "audit.recorded",
@@ -107,6 +110,7 @@ export type CoordinationEvent = z.infer<typeof CoordinationEventSchema>;
 export const ExecutionStatusSchema = z.enum([
   "queued",
   "running",
+  "confirmation-pending",
   "succeeded",
   "failed",
   "cancelled",

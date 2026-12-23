@@ -3,6 +3,7 @@ import "dotenv/config";
 import { AgentRunner } from "@/agents/shared/runner";
 import { isAuthorizedEvaluator } from "@/agents/shared/auth-stellar";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { settleWithEvents } from "@/lib/stellar/settlement";
 import { env } from "@/agents/shared/env";
 
 const AGENT_NAME = "execution-node";
@@ -58,8 +59,9 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
     payloadPreview: "Submitting XLM payment and audit digest to Stellar Testnet",
   });
 
-  try {
-    const result = await client.settleAndRecordAudit({
+  await settleWithEvents(
+    client,
+    {
       taskId,
       destination: env.stellarExecutionDestination,
       amountXlm: env.stellarExecutionAmountXlm,
@@ -67,58 +69,10 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
       riskScore: params.risk_score as number | undefined,
       riskDecision: "approved",
       outcome: "Agent risk policy approved Stellar Testnet settlement",
-    });
-
-    await runner["emit"]({
-      taskId,
-      type: "execution.confirmed",
-      fromAgent: AGENT_NAME,
-      layer: "stellar",
-      payloadPreview: `tx ${result.txHash.slice(0, 14)}… confirmed in ledger ${result.ledger}`,
-      data: {
-        operationId: result.operationId,
-        txHash: result.txHash,
-        ledger: result.ledger,
-        feeCharged: result.feeCharged,
-        status: "succeeded",
-        logs: [
-          `payment ${result.amountXlm} XLM`,
-          `audit key ${result.auditKey}`,
-          `ledger ${result.ledger}`,
-        ],
-      },
-    });
-
-    await runner["emit"]({
-      taskId,
-      type: "audit.recorded",
-      fromAgent: AGENT_NAME,
-      layer: "stellar",
-      payloadPreview: `${result.auditKey} recorded with SHA-256 digest`,
-      data: { auditKey: result.auditKey, txHash: result.txHash },
-    });
-
-    await runner["emit"]({
-      taskId,
-      type: "task.completed",
-      layer: "system",
-      payloadPreview: "Stellar Testnet execution pipeline complete",
-      data: {
-        auditKey: result.auditKey,
-        operationId: result.operationId,
-        txHash: result.txHash,
-        ledger: result.ledger,
-      },
-    });
-  } catch (error) {
-    await runner["emit"]({
-      taskId,
-      type: "execution.failed",
-      fromAgent: AGENT_NAME,
-      layer: "stellar",
-      payloadPreview: error instanceof Error ? error.message : "Stellar execution failed",
-    });
-  }
+    },
+    AGENT_NAME,
+    (event) => runner["emit"](event)
+  );
 }
 
 runner.start();

@@ -55,7 +55,11 @@ Because payment and audit operations share one envelope, Stellar&apos;s transact
 - Missing agent accounts stop discovery with a visible event.
 - A non-evaluator peer cannot invoke execution.
 - Missing or invalid signing configuration fails before submission.
-- Horizon rejection produces an `execution.failed` event.
+- The signed transaction hash is published in an `execution.signed` event before the single submission.
+- A Horizon rejection with result codes, or a transaction included as failed, produces an `execution.failed` event.
+- A timeout, dropped connection, 5xx, 429, or unrecognized response is ambiguous. The client then looks up the original hash up to 8 times, 3 seconds apart, with a 5-second limit per read.
+- If that budget expires, an `execution.unresolved` event moves the task and its receipt to `confirmation-pending`. A missing record or failed read is never reported as a rejection.
+- `POST /tasks/:id/refresh` performs one more read of the same hash. Recovery never rebuilds, re-signs, or resubmits a transaction.
 - A rejected risk decision completes without a payment transaction.
 
 ## Deployment

@@ -57,6 +57,7 @@ Because payment and audit operations share one envelope, Stellar&apos;s transact
 - Missing or invalid signing configuration fails before submission.
 - Horizon rejection produces an `execution.failed` event.
 - A rejected risk decision completes without a payment transaction.
+- A repeated `POST /tasks` with the same `Idempotency-Key` and payload returns the original task; a changed payload returns `409`. Neither starts a pipeline. Keys are held in memory and clear on restart. See [Idempotent task submission](./README.md#idempotent-task-submission).
 
 ## Deployment
 

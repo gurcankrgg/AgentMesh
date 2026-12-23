@@ -105,6 +105,36 @@ flowchart LR
 
 Express runs the dashboard workflow, invokes the skills directly, and streams their progress through Server-Sent Events. The agent registry and settlement client use the Stellar SDK to read Horizon account data and submit signed transactions. The task timeline lives in backend memory and clears on restart. The transaction receipt is recorded on Stellar Testnet.
 
+### Idempotent task submission
+
+`POST /tasks` (and the Next.js proxy at `/api/tasks`) accepts an optional
+`Idempotency-Key` header: 1 to 255 visible ASCII characters without spaces. Use
+a fresh random value, such as a UUID, for each intended task and resend the same
+value when retrying it.
+
+| Request | Response | Pipeline |
+| --- | --- | --- |
+| New key | `201` with the new task | Starts once |
+| Same key, same payload | `200` with the original task in its current state | Not started |
+| Same key, different payload | `409` with `code: "idempotency_conflict"` | Not started |
+| Malformed key | `400` with `code: "invalid_idempotency_key"` | Not started |
+| No key | `201` with a new task every time | Starts every time |
+
+- **Payload comparison** covers `title`, `prompt`, and `category`. JSON field
+  order, unknown fields, and whitespace around the title and prompt are ignored.
+- **Key lifetime** matches the in-memory task: keys do not expire while the
+  backend runs, and they clear on restart. A retry sent after a restart creates
+  a new task. Keys are not shared between backend instances.
+- **Rejected requests** (`400` or `503`) do not reserve the key. A pipeline that
+  fails after acceptance does: retries return the failed task, and a new attempt
+  needs a new key.
+- **Clients without a key** get no deduplication, so a retry can start a second
+  pipeline and a second Testnet payment.
+
+The dashboard generates a key per submission and reuses it when the same form
+contents are resubmitted after an error. Submitting edited contents, or
+reloading the page, starts a new submission with a new key.
+
 ### Stellar agent registry
 
 Each configured agent has a Stellar G-address. The roster comes from `STELLAR_AGENT_ACCOUNTS` and the account data describes what each agent does. The same profile can carry the peer ID used by the separate AXL demo.

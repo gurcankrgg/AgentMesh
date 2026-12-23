@@ -5,13 +5,8 @@ import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
-import type {
-  CoordinationEvent,
-  ExecutionResult,
-  Task,
-  TaskCreateInput,
-} from "@/lib/types";
-import { TaskCreateInputSchema } from "@/lib/types";
+import { createTaskHandler, type TaskRecord } from "@/server/create-task";
+import type { CoordinationEvent, Task } from "@/lib/types";
 
 config({ path: ".env.local" });
 config();
@@ -22,15 +17,9 @@ const app = express();
 app.use(express.json());
 app.use((_req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Content-Type");
+  res.header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key");
   next();
 });
-
-type TaskRecord = {
-  task: Task;
-  events: CoordinationEvent[];
-  execution: ExecutionResult | null;
-};
 
 const store = new Map<string, TaskRecord>();
 const sseClients = new Map<string, Set<(data: string) => void>>();
@@ -133,57 +122,26 @@ app.get("/tasks/:id", (req, res) => {
   return res.json(record);
 });
 
-app.post("/tasks", (req, res) => {
-  const parsed = TaskCreateInputSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
-  }
-
-  if (!process.env.GROQ_API_KEY?.trim() && !process.env.ANTHROPIC_API_KEY?.trim()) {
-    return res.status(503).json({
-      error: "Set GROQ_API_KEY or ANTHROPIC_API_KEY on the AgentMesh backend and restart it.",
-    });
-  }
-
-  const input: TaskCreateInput = parsed.data;
-  const id = nanoid(8);
-  const now = new Date().toISOString();
-  const task: Task = {
-    id,
-    title: input.title,
-    prompt: input.prompt,
-    category: input.category,
-    status: "submitted",
-    createdAt: now,
-    updatedAt: now,
-    participants: [],
-  };
-  store.set(id, {
-    task,
-    events: [
-      {
-        id: `${id}-init`,
-        taskId: id,
-        type: "task.submitted",
-        timestamp: now,
-        layer: "system",
-        payloadPreview: `New ${input.category} task accepted`,
-      },
-    ],
-    execution: null,
-  });
-  res.status(201).json({ task });
-  runPipeline(id, task).catch((error) => {
-    console.error("[pipeline]", error);
-    emit({
-      taskId: id,
-      type: "execution.failed",
-      fromAgent: ORCHESTRATOR,
-      layer: "system",
-      payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
-    });
-  });
-});
+app.post(
+  "/tasks",
+  createTaskHandler({
+    store,
+    isConfigured: () =>
+      Boolean(process.env.GROQ_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim()),
+    launch: (task) => {
+      runPipeline(task.id, task).catch((error) => {
+        console.error("[pipeline]", error);
+        emit({
+          taskId: task.id,
+          type: "execution.failed",
+          fromAgent: ORCHESTRATOR,
+          layer: "system",
+          payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
+        });
+      });
+    },
+  })
+);
 
 app.get("/stream/:taskId", (req, res) => {
   const { taskId } = req.params;

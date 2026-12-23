@@ -3,6 +3,14 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- `Idempotency-Key` support for task submission across the dashboard, Next.js
+  proxy, and Express API. Identical retries return the original task and changed
+  payloads return `409`. Keys are held in memory and clear on restart.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

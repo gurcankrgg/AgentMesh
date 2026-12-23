@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { motion } from "framer-motion";
+import { nanoid } from "nanoid";
 import {
   ArrowRight,
   Cpu,
@@ -100,6 +101,10 @@ export default function DashboardPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastExample = useRef<TaskCreateInput | null>(null);
+  // Request key per submitted payload. Entries are kept after success too, so a
+  // second click before navigation finishes resolves to the same task. Leaving
+  // the page unmounts this, so returning to submit the same task gets a new key.
+  const requestKeys = useRef(new Map<string, string>());
 
   function handleRandomExample() {
     const choices = EXAMPLE_TASKS.filter((example) => example !== lastExample.current);
@@ -115,11 +120,14 @@ export default function DashboardPage() {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
+    const body = JSON.stringify({ title, prompt, category });
+    const requestKey = requestKeys.current.get(body) ?? nanoid();
+    requestKeys.current.set(body, requestKey);
     try {
       const res = await fetch("/api/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title, prompt, category }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey },
+        body,
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));

@@ -38,14 +38,15 @@ Built for **Stellar Meridian 2026**. Stellar provides the agent registry, native
 
 | Step | What happens |
 | --- | --- |
-| Submit | Choose **Execution Request** on the dashboard and describe the payment you want evaluated. |
+| Submit | Choose a category on the dashboard and describe the task you want evaluated. Read-only categories create a task directly; **Execution Request** opens a payment review first. |
+| Review | The server generates a short-lived preview of the Testnet network, source public key, destination, and exact XLM amount. Confirming binds the task to those displayed values; cancelling discards the preview. |
 | Discover | The orchestrator loads the configured Stellar accounts through Horizon and identifies the researcher, evaluator, and executor by role. |
 | Research | `research-alpha` uses `analyze_token` to turn the prompt into structured findings for the evaluator. |
 | Evaluate | `risk-sentinel` uses `score_risk` to return a score and rationale. The demo policy approves a score of **6/10 or higher**. |
-| Settle | For an approved task, `execution-node` signs a native XLM payment and three `manageData` operations in one envelope. |
+| Settle | For an approved execution request, `execution-node` signs a native XLM payment and three `manageData` operations in one envelope using the confirmed preview values. |
 | Verify | The task page shows the transaction hash, ledger number, and a link to the Stellar Expert testnet explorer. |
 
-The prompt guides the assessment. The server sets the payment amount and recipient through `STELLAR_EXECUTION_AMOUNT_XLM` and `STELLAR_EXECUTION_DESTINATION`.
+The prompt guides the assessment and never controls payment parameters. The server sets the payment amount and recipient through `STELLAR_EXECUTION_AMOUNT_XLM` and `STELLAR_EXECUTION_DESTINATION`, and an execution request is rejected if the preview expired, was already confirmed, or no longer matches the current server configuration. Read-only categories never invoke the executor. Risk approval is still required before any transaction is signed.
 
 ## Confirmed testnet transaction
 

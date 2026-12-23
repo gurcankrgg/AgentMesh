@@ -20,7 +20,11 @@ import { Input, Textarea, Label } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import type { TaskCategory, TaskCreateInput } from "@/lib/types";
+import type {
+  PaymentIntentPreview,
+  TaskCategory,
+  TaskCreateInput,
+} from "@/lib/types";
 
 const CATEGORIES: { value: TaskCategory; label: string; description: string; Icon: React.ComponentType<{ className?: string }> }[] = [
   {
@@ -99,6 +103,7 @@ export default function DashboardPage() {
   const [category, setCategory] = useState<TaskCategory>("execution-request");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reviewPreview, setReviewPreview] = useState<PaymentIntentPreview | null>(null);
   const lastExample = useRef<TaskCreateInput | null>(null);
 
   function handleRandomExample() {
@@ -109,11 +114,34 @@ export default function DashboardPage() {
     setCategory(example.category);
     setPrompt(example.prompt);
     setError(null);
+    setReviewPreview(null);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (category === "execution-request") {
+      setSubmitting(true);
+      try {
+        const res = await fetch("/api/payment-intents/preview", {
+          method: "POST",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            data.message ?? data.error ?? "Unable to generate a payment preview."
+          );
+        }
+        setReviewPreview(data.preview as PaymentIntentPreview);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unknown error");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch("/api/tasks", {
@@ -123,7 +151,7 @@ export default function DashboardPage() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "Request failed");
+        throw new Error(data.message ?? data.error ?? "Request failed");
       }
       const { task } = await res.json();
       router.push(`/tasks/${task.id}`);
@@ -131,6 +159,55 @@ export default function DashboardPage() {
       setError(err instanceof Error ? err.message : "Unknown error");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleConfirmReview() {
+    if (!reviewPreview) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          prompt,
+          category,
+          intentId: reviewPreview.id,
+          intentDigest: reviewPreview.configDigest,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 || res.status === 410) {
+          setReviewPreview(null);
+        }
+        throw new Error(
+          data.message ?? data.error ?? "The payment preview could not be confirmed."
+        );
+      }
+      const { task } = await res.json();
+      setReviewPreview(null);
+      router.push(`/tasks/${task.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unknown error");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCancelReview() {
+    if (!reviewPreview) return;
+    const id = reviewPreview.id;
+    setReviewPreview(null);
+    setError(null);
+    try {
+      await fetch(`/api/payment-intents/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // Dismissing the preview is enough to cancel; revocation is best effort.
     }
   }
 
@@ -230,7 +307,7 @@ export default function DashboardPage() {
                   <div className="text-right text-[11px] text-foreground-dim">{prompt.length} / 2000</div>
                 </div>
 
-                {error && (
+                {error && !reviewPreview && (
                   <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
                     {error}
                   </div>
@@ -248,7 +325,13 @@ export default function DashboardPage() {
                   ) : (
                     <Zap className="h-4 w-4" />
                   )}
-                  {submitting ? "Dispatching…" : "Dispatch to agents"}
+                  {submitting
+                    ? category === "execution-request"
+                      ? "Preparing preview…"
+                      : "Dispatching…"
+                    : category === "execution-request"
+                      ? "Review payment request"
+                      : "Dispatch to agents"}
                 </Button>
               </form>
             </CardContent>
@@ -315,6 +398,93 @@ export default function DashboardPage() {
           </motion.div>
         </div>
       </div>
+
+      {reviewPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-review-title"
+            className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-2xl"
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg border border-stellar/40 bg-stellar-soft p-2">
+                <Shield className="h-5 w-5 text-stellar" />
+              </div>
+              <div>
+                <h2 id="payment-review-title" className="text-lg font-semibold tracking-tight">
+                  Review Stellar Testnet payment
+                </h2>
+                <p className="mt-1 text-xs text-foreground-muted">
+                  Confirm the exact server-generated intent before the agents start.
+                  No payment is sent unless the risk policy approves it.
+                </p>
+              </div>
+            </div>
+
+            <dl className="mt-5 space-y-3 rounded-lg border border-border bg-card-elevated p-4 text-xs">
+              <div>
+                <dt className="text-foreground-dim">Network</dt>
+                <dd className="mt-0.5 font-mono text-foreground">{reviewPreview.network}</dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Source public key</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">
+                  {reviewPreview.sourcePublicKey}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Destination</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">
+                  {reviewPreview.destination}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Exact amount</dt>
+                <dd className="mt-0.5 font-mono text-foreground">
+                  {reviewPreview.amountXlm} XLM
+                </dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Preview expires</dt>
+                <dd className="mt-0.5 font-mono text-foreground">
+                  {new Date(reviewPreview.expiresAt).toLocaleTimeString()}
+                </dd>
+              </div>
+            </dl>
+
+            {error && (
+              <div className="mt-4 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                {error}
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleCancelReview}
+                disabled={submitting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={handleConfirmReview}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Shield className="h-4 w-4" />
+                )}
+                {submitting ? "Confirming…" : "Confirm payment request"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

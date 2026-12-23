@@ -3,6 +3,20 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- Server-generated, expiring payment previews that bind dashboard execution
+  requests to the displayed Testnet network, source public key, destination,
+  and exact amount.
+- Consent confirmation that rejects stale configuration drift, cancelled
+  previews, and reused or expired previews.
+- Read-only task categories that complete without invoking the settlement
+  executor.
+- Tests covering confirmation, cancellation, configuration drift, expiry,
+  read-only categories, and the risk rejection gate with a fake executor.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

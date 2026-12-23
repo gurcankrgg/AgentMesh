@@ -41,10 +41,20 @@ The memo is `agentmesh:<task-id>`. The audit payload hashes the task ID, partici
 
 Because payment and audit operations share one envelope, Stellar&apos;s transaction atomicity guarantees that either all operations commit or none do.
 
+## Payment review and consent
+
+Dashboard execution requests start with `POST /payment-intents/preview`. The backend reads the current environment configuration, derives the source public key from the executor seed without exposing the secret, and returns the network, source public key, destination, exact amount, a configuration digest, and an expiry. Previews live in backend memory for five minutes and are single-use.
+
+Confirming a request sends the preview ID and digest to `POST /tasks`. The backend rejects the request if the preview is missing, expired, already consumed, or if the current configuration no longer matches the previewed digest. The confirmed values are stored with the task and are the only values passed to the settlement executor. Cancelling calls `DELETE /payment-intents/:id` and discards the preview without creating a task.
+
+Read-only categories (`research`, `risk-analysis`, and `wallet-monitoring`) require no preview and never invoke the executor. Execution requests still pass through the research and risk pipeline, and the risk approval gate remains mandatory before signing.
+
 ## Security boundaries
 
 - Secret seeds are server-side only and excluded by `.gitignore`.
 - Bootstrap writes `.env.local` with filesystem mode `0600` and does not print secrets.
+- Payment previews expose only public values and a digest; secrets never enter an API response or the browser.
+- Consent is bound to the previewed values and rejected when configuration drifts or the preview expires.
 - Every execution explicitly uses `Networks.TESTNET`.
 - Public keys are validated with Stellar StrKey before transaction construction.
 - Horizon provides sequence numbers and fee data immediately before signing.
@@ -54,9 +64,12 @@ Because payment and audit operations share one envelope, Stellar&apos;s transact
 
 - Missing agent accounts stop discovery with a visible event.
 - A non-evaluator peer cannot invoke execution.
-- Missing or invalid signing configuration fails before submission.
+- Missing or invalid signing configuration fails before a preview or submission proceeds.
+- Stale, expired, cancelled, or reused payment previews are rejected before task creation.
+- Configuration drift after confirmation stops execution with an `execution.failed` event.
 - Horizon rejection produces an `execution.failed` event.
 - A rejected risk decision completes without a payment transaction.
+- Read-only categories complete without invoking the executor.
 
 ## Deployment
 

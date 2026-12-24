@@ -38,3 +38,11 @@ ledger 5973063 · 1 payment · 3 manageData operations
 ## Reset disposable testnet identities
 
 Move the ignored `.env.local` out of the project, then run the bootstrap command again. Do not reuse any of these seeds on mainnet.
+
+## Concurrent settlements
+
+Settlements from one source account are queued inside a backend process, from
+reading the sequence number until Horizon answers. Different source accounts
+run side by side. Processes do not share the queue: run one signer per account.
+A submission Horizon never answers is not retried; its hash is in the error, and
+it cannot apply after its 60-second time bound.

@@ -151,6 +151,32 @@ the policy was appropriate, or the human-readable rationale was true. Those
 remain application and governance concerns. This distinction is part of the
 protocol boundary, not a documentation disclaimer added after the fact.
 
+## Reviewing a run
+
+The task page doubles as an evidence view for a single run.
+
+- **Event inspector.** The coordination timeline can be filtered by layer,
+  agent, and event type. Each filter shows how many events it would reveal.
+  Selecting an event opens a detail panel with the event id, routing, redacted
+  summary, and redacted response data. `#event-<id>` deep links and the
+  keyboard shortcuts (arrow keys, Home, End) select events without a mouse.
+  The URL hash is the selection, so incoming events never clear it.
+- **Bounded rendering.** At most 100 events render at once. Scrolling away from
+  the newest events pins the visible window; newer arrivals are counted in a
+  jump-to-latest control instead of being appended under the reader.
+- **Report export.** **Export report** on a task downloads a versioned JSON
+  report with the task summary, risk decision, outcome, ordered public events,
+  and the Stellar Testnet receipt when one exists. Prompts, provider payloads,
+  transport identifiers, and secret-shaped values are removed before the file
+  leaves the browser.
+- **Offline viewer.** `/reports/view` opens a saved report locally. It validates
+  the file size, schema name, and version, then explains missing fields for
+  failed or rejected runs. It never calls the orchestrator, so imported data
+  cannot start, retry, or authorize work.
+
+Event content is rendered as plain text, and reports are re-redacted on import,
+so a hand-edited file cannot inject markup or leak a secret back into the page.
+
 ## Configuration
 
 | Variable | Purpose |
@@ -181,6 +207,8 @@ go test ./...
 | [`server/`](./server) | Express workflow, task API, and event stream |
 | [`agents/`](./agents) | Research, risk, and execution skills and A2A processes |
 | [`lib/stellar/`](./lib/stellar) | Horizon-backed registry and signed settlement client |
+| [`lib/reports/`](./lib/reports) | Versioned task report schema, export, and import validation |
+| [`lib/events/`](./lib/events) | Event bus, SSE helpers, and inspector filtering/windowing logic |
 | [`axl/`](./axl) | AXL source and local mesh configuration |
 | [`scripts/`](./scripts) | Testnet bootstrap, identity verification, and mesh scripts |
 

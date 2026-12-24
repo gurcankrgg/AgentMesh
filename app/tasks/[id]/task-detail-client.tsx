@@ -19,8 +19,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { CoordinationTimeline } from "@/components/coordination-timeline";
 import { ExecutionPanel } from "@/components/execution-panel";
+import { ReportExportButton } from "@/components/report-export-button";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
+import { mergeEvents } from "@/lib/events/inspector";
 import { AGENT_MESH } from "@/lib/constants";
 import type {
   CoordinationEvent,
@@ -116,7 +118,8 @@ export function TaskDetailClient({
       try {
         const event: CoordinationEvent = JSON.parse(e.data);
         setLive((previous) => {
-          if (previous.events.some((entry) => entry.id === event.id)) return previous;
+          const nextEvents = mergeEvents(previous.events, [event]);
+          if (nextEvents === previous.events) return previous;
 
           const next = { ...previous.task, updatedAt: event.timestamp };
           let nextExecution = previous.execution;
@@ -167,7 +170,7 @@ export function TaskDetailClient({
           ) {
             next.participants = [...next.participants, event.fromAgent];
           }
-          return { task: next, events: [...previous.events, event], execution: nextExecution };
+          return { task: next, events: nextEvents, execution: nextExecution };
         });
       } catch {
         /* ignore malformed messages */
@@ -215,6 +218,12 @@ export function TaskDetailClient({
         <Separator orientation="vertical" className="h-4" />
         <span className="font-mono text-xs text-foreground-dim">{task.id}</span>
         <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+        <span className="flex flex-wrap items-center gap-2">
+          <ReportExportButton task={task} events={events} execution={execution} />
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/reports/view">Open report viewer</Link>
+          </Button>
+        </span>
         <span className="ml-auto font-mono text-xs text-foreground-dim">
           {relativeTime(task.createdAt)}
         </span>

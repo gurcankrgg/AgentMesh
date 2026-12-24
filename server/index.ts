@@ -1,10 +1,12 @@
 import { config } from "dotenv";
 import express from "express";
 import { nanoid } from "nanoid";
+import { pathToFileURL } from "node:url";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
+import { installShutdownSignals, ShutdownCoordinator } from "./shutdown";
 import type {
   CoordinationEvent,
   ExecutionResult,
@@ -30,10 +32,15 @@ type TaskRecord = {
   task: Task;
   events: CoordinationEvent[];
   execution: ExecutionResult | null;
+  submissionState: "not_started" | "submission_started" | "confirmed";
+  submissionTxHash?: string;
 };
 
 const store = new Map<string, TaskRecord>();
-const sseClients = new Map<string, Set<(data: string) => void>>();
+type SseClient = { send: (data: string) => void; close: () => void };
+const sseClients = new Map<string, Set<SseClient>>();
+const activePipelines = new Set<Promise<void>>();
+let shuttingDown = false;
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   const full: CoordinationEvent = {
@@ -62,7 +69,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
       };
     }
   }
-  sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
+  sseClients.get(full.taskId)?.forEach((client) => client.send(JSON.stringify(full)));
 }
 
 function updateStatus(task: Task, event: CoordinationEvent): void {
@@ -134,6 +141,9 @@ app.get("/tasks/:id", (req, res) => {
 });
 
 app.post("/tasks", (req, res) => {
+  if (shuttingDown) {
+    return res.status(503).json({ error: "server_shutting_down" });
+  }
   const parsed = TaskCreateInputSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
@@ -171,18 +181,10 @@ app.post("/tasks", (req, res) => {
       },
     ],
     execution: null,
+    submissionState: "not_started",
   });
   res.status(201).json({ task });
-  runPipeline(id, task).catch((error) => {
-    console.error("[pipeline]", error);
-    emit({
-      taskId: id,
-      type: "execution.failed",
-      fromAgent: ORCHESTRATOR,
-      layer: "system",
-      payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
-    });
-  });
+  startPipeline(id, task);
 });
 
 app.get("/stream/:taskId", (req, res) => {
@@ -193,15 +195,52 @@ app.get("/stream/:taskId", (req, res) => {
   for (const event of store.get(taskId)?.events ?? []) {
     res.write(`data: ${JSON.stringify(event)}\n\n`);
   }
-  const send = (data: string) => res.write(`data: ${data}\n\n`);
+  const send = (data: string) => {
+    if (!res.writableEnded) res.write(`data: ${data}\n\n`);
+  };
   if (!sseClients.has(taskId)) sseClients.set(taskId, new Set());
-  sseClients.get(taskId)?.add(send);
   const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
+  let closed = false;
+  const client: SseClient = {
+    send,
+    close: () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(ping);
+      sseClients.get(taskId)?.delete(client);
+      if (!res.writableEnded) res.end();
+    },
+  };
+  sseClients.get(taskId)?.add(client);
   req.on("close", () => {
-    clearInterval(ping);
-    sseClients.get(taskId)?.delete(send);
+    client.close();
   });
 });
+
+function startPipeline(taskId: string, task: Task): void {
+  const pipeline = runPipeline(taskId, task).catch((error) => {
+    console.error("[pipeline]", error);
+    emit({
+      taskId,
+      type: "execution.failed",
+      fromAgent: ORCHESTRATOR,
+      layer: "system",
+      payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
+    });
+  });
+  activePipelines.add(pipeline);
+  void pipeline.then(
+    () => activePipelines.delete(pipeline),
+    () => activePipelines.delete(pipeline)
+  );
+}
+
+function closeStreams(): void {
+  for (const clients of sseClients.values()) {
+    for (const client of [...clients]) client.close();
+  }
+  sseClients.clear();
+}
 
 async function runPipeline(taskId: string, task: Task): Promise<void> {
   emit({
@@ -302,6 +341,16 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   });
 
   try {
+    if (shuttingDown) {
+      emit({
+        taskId,
+        type: "execution.failed",
+        fromAgent: EXECUTOR,
+        layer: "stellar",
+        payloadPreview: "Shutdown requested before Stellar Testnet submission started",
+      });
+      return;
+    }
     const client = new StellarTestnetClient(
       process.env.STELLAR_EXECUTOR_SECRET ?? "",
       process.env.STELLAR_HORIZON_URL
@@ -314,7 +363,18 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       riskScore: risk.risk_score as number | undefined,
       riskDecision: "approved",
       outcome: "Agent risk policy approved Stellar Testnet settlement",
+      shouldSubmit: () => !shuttingDown,
+      onSubmissionStarted: (txHash) => {
+        const record = store.get(taskId);
+        if (!record) return;
+        record.submissionState = "submission_started";
+        record.submissionTxHash = txHash;
+        task.executionTxHash = txHash;
+      },
     });
+    const record = store.get(taskId);
+    if (record) record.submissionState = "confirmed";
+    if (record) record.submissionTxHash = result.txHash;
     emit({
       taskId,
       type: "execution.confirmed",
@@ -363,7 +423,35 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   }
 }
 
-const port = process.env.PORT ?? 4000;
-app.listen(port, () =>
-  console.log(`[server] AgentMesh Stellar Testnet backend on :${port}`)
-);
+export { app };
+
+export function startServer(): void {
+  const port = process.env.PORT ?? 4000;
+  const server = app.listen(port, () =>
+    console.log(`[server] AgentMesh Stellar Testnet backend on :${port}`)
+  );
+  const graceMs = Number(process.env.SHUTDOWN_GRACE_MS ?? 10_000);
+  const coordinator = new ShutdownCoordinator({
+    graceMs,
+    closeServer: (callback) => server.close(callback),
+    closeStreams,
+    activeWork: () => activePipelines,
+  });
+
+  let exitStarted = false;
+  installShutdownSignals(
+    () => {
+      shuttingDown = true;
+      return coordinator.shutdown();
+    },
+    (code) => {
+      if (exitStarted) return;
+      exitStarted = true;
+      process.exit(code);
+    }
+  );
+}
+
+const isEntrypoint =
+  Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isEntrypoint) startServer();

@@ -19,6 +19,8 @@ export type SettlementRequest = {
   riskScore?: number;
   riskDecision: "approved" | "rejected";
   outcome: string;
+  shouldSubmit?: () => boolean;
+  onSubmissionStarted?: (txHash: string) => void;
 };
 
 export type SettlementResult = {
@@ -98,6 +100,11 @@ export class StellarTestnetClient {
       .build();
 
     transaction.sign(this.signer);
+    if (request.shouldSubmit && !request.shouldSubmit()) {
+      throw new Error("Stellar submission cancelled before submission");
+    }
+    const txHash = Buffer.from(transaction.hash()).toString("hex");
+    request.onSubmissionStarted?.(txHash);
     const result = await this.server.submitTransaction(transaction);
     if (!result.successful) {
       throw new Error(`Stellar transaction ${result.hash} was not successful`);

@@ -12,6 +12,23 @@ import type {
   TaskCreateInput,
 } from "@/lib/types";
 import { TaskCreateInputSchema } from "@/lib/types";
+import {
+  InvalidTaskCursorError,
+  TaskListQueryError,
+  paginateTasks,
+  parseTaskListQuery,
+} from "@/lib/tasks/query";
+import {
+  readOutcome,
+  readStages,
+  readUsageSummary,
+  taskStatusForOutcome,
+} from "@/lib/tasks/lifecycle";
+import { planTaskStages } from "@/lib/policy/categories";
+import {
+  ModelBudgetExhaustedError,
+  getTaskUsageCollector,
+} from "@/lib/llm/usage";
 
 config({ path: ".env.local" });
 config();
@@ -78,6 +95,17 @@ function updateStatus(task: Task, event: CoordinationEvent): void {
         task.status = "coordinating";
       }
       break;
+    case "policy.applied": {
+      const stages = readStages(event.data?.stages);
+      if (stages) task.stages = stages;
+      break;
+    }
+    case "usage.recorded":
+    case "usage.exhausted": {
+      const usage = readUsageSummary(event.data);
+      if (usage) task.usage = usage;
+      break;
+    }
     case "skill.responded":
       if (event.skill === "score_risk" && event.data) {
         const data = event.data as Record<string, unknown>;
@@ -106,9 +134,14 @@ function updateStatus(task: Task, event: CoordinationEvent): void {
     case "execution.failed":
       task.status = "failed";
       break;
-    case "task.completed":
-      task.status = "execution-complete";
+    case "task.completed": {
+      const data = event.data as Record<string, unknown> | undefined;
+      const outcome = readOutcome(data?.outcome);
+      if (outcome) task.outcome = outcome;
+      if (typeof data?.summary === "string") task.finalSummary = data.summary;
+      task.status = taskStatusForOutcome(outcome);
       break;
+    }
   }
 
   if (event.fromAgent && !task.participants.includes(event.fromAgent)) {
@@ -120,11 +153,29 @@ app.get("/health", (_req, res) =>
   res.json({ ok: true, network: "stellar-testnet", event: "Stellar Meridian 2026" })
 );
 
-app.get("/tasks", (_req, res) => {
-  const tasks = [...store.values()]
-    .map((record) => record.task)
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  res.json({ tasks });
+app.get("/tasks", (req, res) => {
+  let query;
+  try {
+    query = parseTaskListQuery(req.query as Record<string, unknown>);
+  } catch (error) {
+    if (error instanceof TaskListQueryError) {
+      return res.status(400).json({ error: "invalid_query", issues: error.issues });
+    }
+    throw error;
+  }
+
+  try {
+    const page = paginateTasks(
+      [...store.values()].map((record) => record.task),
+      query
+    );
+    return res.json(page);
+  } catch (error) {
+    if (error instanceof InvalidTaskCursorError) {
+      return res.status(400).json({ error: "invalid_cursor" });
+    }
+    throw error;
+  }
 });
 
 app.get("/tasks/:id", (req, res) => {
@@ -203,7 +254,82 @@ app.get("/stream/:taskId", (req, res) => {
   });
 });
 
+function emitUsage(
+  taskId: string,
+  usage: ReturnType<typeof getTaskUsageCollector>
+): void {
+  const summary = usage.summary();
+  emit({
+    taskId,
+    type: "usage.recorded",
+    fromAgent: ORCHESTRATOR,
+    layer: "system",
+    payloadPreview: `Model usage: ${summary.requests}/${summary.limits.maxRequests} requests, ${summary.totalTokens ?? "unknown"} tokens`,
+    data: { ...summary },
+  });
+}
+
+function stopOnBudgetExhaustion(
+  taskId: string,
+  usage: ReturnType<typeof getTaskUsageCollector>,
+  error: unknown,
+  stage: "research" | "risk"
+): void {
+  if (!(error instanceof ModelBudgetExhaustedError)) {
+    emit({
+      taskId,
+      type: "execution.failed",
+      fromAgent: ORCHESTRATOR,
+      layer: "gensyn",
+      payloadPreview:
+        error instanceof Error ? error.message : `The ${stage} stage failed`,
+    });
+    return;
+  }
+
+  emit({
+    taskId,
+    type: "usage.exhausted",
+    fromAgent: ORCHESTRATOR,
+    layer: "system",
+    payloadPreview: `Model call budget exhausted (${error.reason}) before the ${stage} stage — no settlement submitted`,
+    data: { ...usage.summary(), stage },
+  });
+  emit({
+    taskId,
+    type: "task.completed",
+    layer: "system",
+    payloadPreview: "Task stopped at the model call budget without settlement",
+    data: {
+      outcome: "failed",
+      settlement: "skipped",
+      summary: "Model call budget exhausted before settlement.",
+    },
+  });
+}
+
 async function runPipeline(taskId: string, task: Task): Promise<void> {
+  const usage = getTaskUsageCollector(taskId);
+  const policyPlan = planTaskStages(task.category);
+  emit({
+    taskId,
+    type: "policy.applied",
+    fromAgent: ORCHESTRATOR,
+    layer: "system",
+    payloadPreview: `${policyPlan.policy.label}: ${policyPlan.stages.join(" → ")} — ${
+      policyPlan.policy.settlement === "allowed"
+        ? "settlement permitted after approval"
+        : "no settlement for this category"
+    }`,
+    data: {
+      category: task.category,
+      stages: policyPlan.stages,
+      plannedOutcome: policyPlan.outcome,
+      settlement: policyPlan.settlement,
+      summary: policyPlan.policy.description,
+    },
+  });
+
   emit({
     taskId,
     type: "discovery.completed",
@@ -236,11 +362,21 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     layer: "gensyn",
     payloadPreview: `Invoking analyze_token on ${researcher.name}`,
   });
-  const research = (await analyzeToken({
-    task_id: taskId,
-    prompt: task.prompt,
-    category: task.category,
-  })) as Record<string, unknown>;
+  let research: Record<string, unknown>;
+  try {
+    research = (await analyzeToken(
+      {
+        task_id: taskId,
+        prompt: task.prompt,
+        category: task.category,
+        usage_budget: usage.remainingLimits(),
+      },
+      usage
+    )) as Record<string, unknown>;
+  } catch (error) {
+    stopOnBudgetExhaustion(taskId, usage, error, "research");
+    return;
+  }
   emit({
     taskId,
     type: "skill.responded",
@@ -250,6 +386,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     payloadPreview: `Research complete: sentiment=${research.sentiment ?? "?"}`,
     data: research,
   });
+  emitUsage(taskId, usage);
 
   emit({
     taskId,
@@ -260,11 +397,21 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     layer: "gensyn",
     payloadPreview: "Forwarding findings for risk scoring",
   });
-  const risk = (await scoreRisk({
-    task_id: taskId,
-    findings: research,
-    threshold: 6,
-  })) as Record<string, unknown>;
+  let risk: Record<string, unknown>;
+  try {
+    risk = (await scoreRisk(
+      {
+        task_id: taskId,
+        findings: research,
+        threshold: 6,
+        usage_budget: usage.remainingLimits(),
+      },
+      usage
+    )) as Record<string, unknown>;
+  } catch (error) {
+    stopOnBudgetExhaustion(taskId, usage, error, "risk");
+    return;
+  }
   emit({
     taskId,
     type: "skill.responded",
@@ -274,14 +421,41 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     payloadPreview: `Risk score ${risk.risk_score ?? "?"}/10 — ${risk.decision ?? "?"}`,
     data: risk,
   });
+  emitUsage(taskId, usage);
 
-  if (risk.decision !== "approved") {
+  const decision = risk.decision === "approved" ? "approved" : "rejected";
+  const plan = planTaskStages(task.category, decision);
+
+  if (plan.outcome === "rejected") {
     emit({
       taskId,
       type: "task.completed",
       fromAgent: evaluator.name,
       layer: "system",
       payloadPreview: "Task completed without settlement: risk policy rejected it",
+      data: {
+        outcome: plan.outcome,
+        settlement: "skipped",
+        stages: plan.stages,
+        summary: plan.summary,
+      },
+    });
+    return;
+  }
+
+  if (plan.outcome === "read-only") {
+    emit({
+      taskId,
+      type: "task.completed",
+      fromAgent: evaluator.name,
+      layer: "system",
+      payloadPreview: `Read-only ${plan.policy.label.toLowerCase()} task finished — no settlement requested`,
+      data: {
+        outcome: plan.outcome,
+        settlement: "not-required",
+        stages: plan.stages,
+        summary: plan.summary,
+      },
     });
     return;
   }
@@ -313,7 +487,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       participants: [researcher.name, evaluator.name, executor.name],
       riskScore: risk.risk_score as number | undefined,
       riskDecision: "approved",
-      outcome: "Agent risk policy approved Stellar Testnet settlement",
+      outcome: `${policyPlan.policy.label} approved by risk policy; Testnet settlement recorded`,
     });
     emit({
       taskId,
@@ -347,6 +521,10 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       layer: "system",
       payloadPreview: "Stellar Testnet execution pipeline complete",
       data: {
+        outcome: "settled",
+        settlement: "submitted",
+        stages: plan.stages,
+        summary: plan.summary,
         auditKey: result.auditKey,
         txHash: result.txHash,
         ledger: result.ledger,

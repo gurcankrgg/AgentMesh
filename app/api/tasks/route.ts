@@ -1,10 +1,22 @@
 import { NextResponse } from "next/server";
 import { BACKEND_URL } from "@/lib/backend";
+import { TASK_LIST_FILTER_PARAMS } from "@/lib/tasks/query";
 
-async function proxyTasks(init: RequestInit) {
+function backendTasksUrl(request: Request): string {
+  const incoming = new URL(request.url).searchParams;
+  const forwarded = new URLSearchParams();
+  for (const param of TASK_LIST_FILTER_PARAMS) {
+    const value = incoming.get(param);
+    if (value !== null) forwarded.set(param, value);
+  }
+  const query = forwarded.toString();
+  return query ? `${BACKEND_URL}/tasks?${query}` : `${BACKEND_URL}/tasks`;
+}
+
+async function proxyTasks(request: Request, init: RequestInit) {
   let upstream: Response;
   try {
-    upstream = await fetch(`${BACKEND_URL}/tasks`, init);
+    upstream = await fetch(backendTasksUrl(request), init);
   } catch (error) {
     console.error("[tasks] Could not reach backend", error);
     return NextResponse.json(
@@ -48,13 +60,13 @@ async function proxyTasks(init: RequestInit) {
   }
 }
 
-export async function GET() {
-  return proxyTasks({ cache: "no-store" });
+export async function GET(request: Request) {
+  return proxyTasks(request, { cache: "no-store" });
 }
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => null);
-  return proxyTasks({
+  return proxyTasks(request, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

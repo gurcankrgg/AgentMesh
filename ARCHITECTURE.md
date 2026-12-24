@@ -50,6 +50,21 @@ Because payment and audit operations share one envelope, Stellar&apos;s transact
 - Horizon provides sequence numbers and fee data immediately before signing.
 - Mainnet is intentionally unsupported by the current client.
 
+## Category policy and settlement boundary
+
+`lib/policy/categories.ts` defines the stages for each task category. Research,
+risk analysis, and wallet monitoring end after `research` and `risk` with a
+read-only outcome. Only an approved `execution-request` continues to
+`settlement`; an unknown category is treated as read-only. The Express
+workflow, the direct pipeline, and the AXL executor all consult the same policy,
+and the executor refuses settlement for any category that is not an approved
+execution request.
+
+Each task also carries a model usage summary. `lib/llm/usage.ts` keeps one
+collector per task, records provider-reported token counts and call attempts,
+and refuses new model calls once `LLM_MAX_REQUESTS_PER_TASK` or
+`LLM_MAX_TOKENS_PER_TASK` is reached.
+
 ## Failure behavior
 
 - Missing agent accounts stop discovery with a visible event.

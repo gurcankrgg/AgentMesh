@@ -4,12 +4,16 @@
  *   gather_context  — generic research task
  */
 import { callClaude } from "@/lib/llm/claude";
+import type { TaskUsageCollector } from "@/lib/llm/usage";
 
 const SYSTEM = `You are research-alpha, a Stellar Testnet research AI agent in the AgentMesh network.
 Your role is to gather context and produce structured findings about onchain opportunities.
 Respond ONLY with valid JSON — no markdown, no explanation outside the JSON object.`;
 
-export async function analyzeToken(params: Record<string, unknown>): Promise<{
+export async function analyzeToken(
+  params: Record<string, unknown>,
+  usage?: TaskUsageCollector
+): Promise<{
   token: string;
   pair: string;
   liquidity: string;
@@ -34,7 +38,7 @@ Return JSON with these fields:
 - summary: 2-sentence summary
 - findings: array of 3-5 bullet-point strings`,
     },
-  ], 512);
+  ], 512, { usage });
 
   try {
     return JSON.parse(text);
@@ -51,7 +55,10 @@ Return JSON with these fields:
   }
 }
 
-export async function gatherContext(params: Record<string, unknown>): Promise<{
+export async function gatherContext(
+  params: Record<string, unknown>,
+  usage?: TaskUsageCollector
+): Promise<{
   topic: string;
   summary: string;
   key_points: string[];
@@ -65,7 +72,7 @@ export async function gatherContext(params: Record<string, unknown>): Promise<{
 
 Return JSON with: topic (string), summary (string), key_points (string[])`,
     },
-  ], 512);
+  ], 512, { usage });
 
   try {
     return JSON.parse(text);

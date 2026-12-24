@@ -3,6 +3,28 @@
 All notable AgentMesh changes are documented here. The project uses semantic
 versioning for repository releases while it remains experimental.
 
+## [Unreleased]
+
+### Added
+
+- Cursor pagination and shareable filters for the task history: bounded page
+  sizes, stable `createdAt`/`id` ordering, continuation cursors, and
+  status/category filters that are mirrored in the page URL.
+- Category policy: research, risk analysis, and wallet monitoring end with a
+  read-only outcome, and only an approved execution request settles. Unknown
+  categories never settle.
+- Per-task model usage collection with request and token budgets, reported
+  through `usage.recorded`/`usage.exhausted` events and shown on the task page.
+- Tests for pagination, history merging, category policy, usage accounting, and
+  the pipeline stage matrix.
+
+### Changed
+
+- `GET /tasks` keeps the `tasks` field and adds a `page` object; invalid query
+  values return `400 invalid_query` and undecodable cursors `400 invalid_cursor`.
+- Task history polls the first page and appends pages instead of loading every
+  task on each refresh.
+
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

@@ -2,7 +2,12 @@
  * LLM wrapper — uses Groq (free tier) when GROQ_API_KEY is set,
  * falls back to Anthropic when ANTHROPIC_API_KEY is set.
  * Interface is identical for all callers.
+ *
+ * When a task usage collector is supplied, every call is checked against the
+ * task budget before the request is sent and the provider-reported usage is
+ * recorded afterwards.
  */
+import type { TaskUsageCollector } from "./usage";
 
 const GROQ_MODEL = "openai/gpt-oss-120b";
 
@@ -11,16 +16,28 @@ export type ClaudeMessage = {
   content: string;
 };
 
+export type ModelCallOptions = {
+  usage?: TaskUsageCollector;
+};
+
 export async function callClaude(
   system: string,
   messages: ClaudeMessage[],
-  maxTokens = 1024
+  maxTokens = 1024,
+  options: ModelCallOptions = {}
 ): Promise<string> {
-  const groqApiKey = process.env.GROQ_API_KEY?.trim();
-  if (groqApiKey) {
-    return callGroq(groqApiKey, system, messages, maxTokens);
+  const usage = options.usage;
+  usage?.beginCall();
+
+  try {
+    const groqApiKey = process.env.GROQ_API_KEY?.trim();
+    return groqApiKey
+      ? await callGroq(groqApiKey, system, messages, maxTokens, usage)
+      : await callAnthropic(system, messages, maxTokens, usage);
+  } catch (error) {
+    usage?.recordFailure();
+    throw error;
   }
-  return callAnthropic(system, messages, maxTokens);
 }
 
 /* ── Groq (OpenAI-compatible, free tier) ──────────────────────────────────── */
@@ -28,7 +45,8 @@ async function callGroq(
   apiKey: string,
   system: string,
   messages: ClaudeMessage[],
-  maxTokens: number
+  maxTokens: number,
+  usage?: TaskUsageCollector
 ): Promise<string> {
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -57,7 +75,9 @@ async function callGroq(
 
   const data = (await res.json()) as {
     choices: { finish_reason: string; message: { content: string | null } }[];
+    usage?: Record<string, unknown>;
   };
+  usage?.recordUsage(data.usage);
   const choice = data.choices[0];
   if (!choice?.message.content || choice.finish_reason === "length") {
     throw new Error("Groq returned an incomplete response");
@@ -69,7 +89,8 @@ async function callGroq(
 async function callAnthropic(
   system: string,
   messages: ClaudeMessage[],
-  maxTokens: number
+  maxTokens: number,
+  usage?: TaskUsageCollector
 ): Promise<string> {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   const client = new Anthropic({
@@ -87,6 +108,7 @@ async function callAnthropic(
     ],
     messages,
   });
+  usage?.recordUsage(response.usage);
   const block = response.content[0];
   if (block.type !== "text") throw new Error("Unexpected content block type");
   return block.text;

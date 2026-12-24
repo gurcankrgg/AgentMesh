@@ -7,6 +7,12 @@ import {
   type CoordinationEvent,
   type ExecutionResult,
 } from "@/lib/types";
+import {
+  readOutcome,
+  readStages,
+  readUsageSummary,
+  taskStatusForOutcome,
+} from "@/lib/tasks/lifecycle";
 
 // Vercel: filesystem is read-only except /tmp
 const DB_PATH = process.env.VERCEL
@@ -87,14 +93,30 @@ export function updateTaskFromEvent(event: CoordinationEvent): void {
     case "audit.recorded":
       task.auditKey = event.payloadPreview?.split(" ")[0];
       break;
+    case "policy.applied": {
+      const stages = readStages(event.data?.stages);
+      if (stages) task.stages = stages;
+      break;
+    }
+    case "usage.recorded":
+    case "usage.exhausted": {
+      const usage = readUsageSummary(event.data);
+      if (usage) task.usage = usage;
+      break;
+    }
     case "task.completed":
-      task.status = "execution-complete";
       if (event.data) {
         const d = event.data as Record<string, unknown>;
         if (d.auditKey) task.auditKey = d.auditKey as string;
         if (d.ledger) task.executionLedger = d.ledger as number;
         if (d.txHash) task.executionTxHash = d.txHash as string;
+        if (typeof d.summary === "string") task.finalSummary = d.summary;
+        const outcome = readOutcome(d.outcome);
+        if (outcome) task.outcome = outcome;
+        task.status = taskStatusForOutcome(outcome);
+        break;
       }
+      task.status = "execution-complete";
       break;
   }
 

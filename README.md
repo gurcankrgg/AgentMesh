@@ -161,9 +161,39 @@ protocol boundary, not a documentation disclaimer added after the fact.
 | `STELLAR_EXECUTION_AMOUNT_XLM` | Payment amount, defaulting to `0.0000001` |
 | `STELLAR_HORIZON_URL` | Horizon endpoint, defaulting to public Stellar Testnet |
 | `GROQ_API_KEY` or `ANTHROPIC_API_KEY` | LLM provider credentials for research and evaluation |
+| `LLM_MAX_REQUESTS_PER_TASK` | Model call budget per task, defaulting to `8` |
+| `LLM_MAX_TOKENS_PER_TASK` | Token budget per task, defaulting to `20000` |
 | `BACKEND_URL` | Express base URL used by Next.js, defaulting to `http://localhost:4000` |
 
 See [.env.example](./.env.example) for the full environment template. Settlement is configured for Stellar Testnet.
+
+## Task categories, history, and budgets
+
+`research`, `risk-analysis`, and `wallet-monitoring` are read-only categories.
+They run the research and evaluation stages, then finish with a summary and a
+`completed` status. Only an approved `execution-request` reaches settlement, and
+an unknown category is treated as read-only. The policy lives in
+[`lib/policy/categories.ts`](./lib/policy/categories.ts) and is applied by the
+Express workflow, the direct pipeline, and the AXL agents.
+
+`GET /tasks` returns bounded pages ordered by `createdAt` and `id`:
+
+```bash
+curl "$BACKEND_URL/tasks?limit=20&status=failed&category=execution-request"
+curl "$BACKEND_URL/tasks?limit=20&cursor=<page.nextCursor>"
+```
+
+The response keeps the `tasks` field and adds a `page` object with `limit`,
+`hasMore`, `nextCursor`, and `total`. Invalid query values return
+`400 invalid_query`; an undecodable cursor returns `400 invalid_cursor`. The
+history page mirrors those filters in the URL.
+
+Each task records a compact usage summary: call attempts, provider-reported
+token counts, and the configured limits. A counter the provider never reports
+stays `unknown` instead of `0`. Once the request or token budget is spent the
+pipeline stops before the next model call and ends without settlement. Usage
+reports contain counts only; prompts, requests, and credentials are never
+included.
 
 ## Development
 

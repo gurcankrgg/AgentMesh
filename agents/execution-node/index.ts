@@ -3,6 +3,7 @@ import "dotenv/config";
 import { AgentRunner } from "@/agents/shared/runner";
 import { isAuthorizedEvaluator } from "@/agents/shared/auth-stellar";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { allowsSettlement, planTaskStages } from "@/lib/policy/categories";
 import { env } from "@/agents/shared/env";
 
 const AGENT_NAME = "execution-node";
@@ -13,7 +14,31 @@ const runner = new AgentRunner(AGENT_NAME, AXL_PORT, A2A_PORT);
 
 runner.skill("execute_intent", async (params, fromPeerId) => {
   const taskId = String(params.task_id ?? "unknown");
+  const category = typeof params.category === "string" ? params.category : undefined;
+  const decision = params.approved === true ? "approved" : "rejected";
   const authPeer = String(params.requesting_peer ?? fromPeerId ?? "");
+
+  /* Only an approved execution request may reach settlement. */
+  if (!allowsSettlement(category, decision)) {
+    const plan = planTaskStages(
+      category,
+      decision === "approved" ? "approved" : "rejected"
+    );
+    await runner["emit"]({
+      taskId,
+      type: "task.completed",
+      fromAgent: AGENT_NAME,
+      layer: "system",
+      payloadPreview: `Settlement refused: ${category ?? "unknown"} tasks are read-only`,
+      data: {
+        outcome: plan.outcome,
+        settlement: "refused",
+        stages: plan.stages,
+        summary: plan.summary,
+      },
+    });
+    return { status: "skipped", reason: "category policy forbids settlement" };
+  }
 
   if (authPeer && !(await isAuthorizedEvaluator(authPeer))) {
     await runner["emit"]({
@@ -66,7 +91,7 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
       participants: ["research-alpha", "risk-sentinel", AGENT_NAME],
       riskScore: params.risk_score as number | undefined,
       riskDecision: "approved",
-      outcome: "Agent risk policy approved Stellar Testnet settlement",
+      outcome: "Approved execution request settled on Stellar Testnet",
     });
 
     await runner["emit"]({
@@ -104,6 +129,10 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
       layer: "system",
       payloadPreview: "Stellar Testnet execution pipeline complete",
       data: {
+        outcome: "settled",
+        settlement: "submitted",
+        summary:
+          "Approved execution settled on Stellar Testnet with an atomic audit record.",
         auditKey: result.auditKey,
         operationId: result.operationId,
         txHash: result.txHash,

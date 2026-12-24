@@ -12,6 +12,11 @@ import "dotenv/config";
 import { AgentRunner } from "@/agents/shared/runner";
 import { AXLClient } from "@/lib/axl/client";
 import { discoverAgents } from "@/lib/stellar/registry";
+import {
+  getTaskUsageCollector,
+  isUsageLimitValue,
+  readUsageLimits,
+} from "@/lib/llm/usage";
 import { analyzeToken, gatherContext } from "./skills";
 
 const AGENT_NAME = "research-alpha";
@@ -38,7 +43,13 @@ runner.skill("analyze_token", async (params, fromPeerId) => {
     payloadPreview: `Analyzing: ${params.prompt ?? params.token ?? "token opportunity"}`,
   });
 
-  const findings = await analyzeToken(params);
+  const usage = getTaskUsageCollector(
+    taskId ?? "unknown",
+    isUsageLimitValue(params.usage_budget)
+      ? params.usage_budget
+      : readUsageLimits()
+  );
+  const findings = await analyzeToken(params, usage);
 
   await runner["emit"]({
     taskId: taskId ?? "unknown",
@@ -55,7 +66,7 @@ runner.skill("analyze_token", async (params, fromPeerId) => {
     await forwardToRisk(taskId, findings, fromPeerId);
   }
 
-  return findings;
+  return { ...findings, usage: usage.summary() };
 });
 
 runner.skill("gather_context", async (params, fromPeerId) => {
@@ -72,7 +83,13 @@ runner.skill("gather_context", async (params, fromPeerId) => {
     payloadPreview: `Gathering context: ${params.prompt ?? "…"}`,
   });
 
-  return gatherContext(params);
+  const usage = getTaskUsageCollector(
+    taskId ?? "unknown",
+    isUsageLimitValue(params.usage_budget)
+      ? params.usage_budget
+      : readUsageLimits()
+  );
+  return { ...(await gatherContext(params, usage)), usage: usage.summary() };
 });
 
 async function forwardToRisk(
@@ -103,6 +120,7 @@ async function forwardToRisk(
     await axl.sendA2A(riskAgent.axlPeerId, "score_risk", {
       task_id: taskId,
       findings,
+      usage_budget: getTaskUsageCollector(taskId).remainingLimits(),
     });
   } catch (err) {
     console.error("[research-alpha] forward to risk failed:", err);

@@ -9,6 +9,11 @@ import "dotenv/config";
 import { AgentRunner } from "@/agents/shared/runner";
 import { AXLClient } from "@/lib/axl/client";
 import { discoverAgents } from "@/lib/stellar/registry";
+import {
+  getTaskUsageCollector,
+  isUsageLimitValue,
+  readUsageLimits,
+} from "@/lib/llm/usage";
 import { scoreRisk, decideGoNoGo } from "./skills";
 
 const AGENT_NAME = "risk-sentinel";
@@ -32,7 +37,13 @@ runner.skill("score_risk", async (params, fromPeerId) => {
     payloadPreview: "Evaluating research findings for risk",
   });
 
-  const result = await scoreRisk(params);
+  const usage = getTaskUsageCollector(
+    taskId ?? "unknown",
+    isUsageLimitValue(params.usage_budget)
+      ? params.usage_budget
+      : readUsageLimits()
+  );
+  const result = await scoreRisk(params, usage);
 
   await runner["emit"]({
     taskId: taskId ?? "unknown",
@@ -48,7 +59,7 @@ runner.skill("score_risk", async (params, fromPeerId) => {
     await forwardToExecution(taskId, params, result);
   }
 
-  return result;
+  return { ...result, usage: usage.summary() };
 });
 
 runner.skill("decide_go_no_go", async (params) => {
@@ -82,6 +93,7 @@ async function forwardToExecution(
 
     await axl.sendA2A(execAgent.axlPeerId, "execute_intent", {
       task_id: taskId,
+      category: originalParams.category,
       approved: true,
       risk_score: riskResult.risk_score,
       risk_rationale: riskResult.rationale,

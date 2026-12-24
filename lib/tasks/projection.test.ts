@@ -52,7 +52,9 @@ const late = [
 const incomplete = [event("skill.responded", { skill: "score_risk" }), event("execution.confirmed"), event("audit.recorded")];
 const duplicated = success.flatMap((e) => [e, e]);
 
-const fixtures = { success, failure, rejected, late, incomplete, duplicated };
+const cancelled = [...progress.slice(0, 2), event("task.cancelled"), ...progress.slice(2)];
+
+const fixtures = { success, failure, rejected, late, incomplete, duplicated, cancelled };
 
 for (const [name, events] of Object.entries(fixtures)) {
   test(`${name}: live updates and replay agree after every prefix`, () => {
@@ -100,4 +102,10 @@ test("applying an event changes neither the input nor another task", () => {
   applyEvent(before, success[0]);
   assert.deepEqual(before, start());
   assert.equal(applyEvent(before, event("execution.failed", { taskId: "other" })), before);
+});
+
+test("progress after a cancellation changes no state", () => {
+  const { task } = projectTask(start(), cancelled);
+  assert.equal(task.status, "cancelled");
+  assert.equal(task.riskDecision, undefined);
 });

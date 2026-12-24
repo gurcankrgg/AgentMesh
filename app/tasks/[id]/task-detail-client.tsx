@@ -61,6 +61,7 @@ const STATUS_BADGE: Record<
   "execution-pending": { label: "Execution pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
+  cancelled: { label: "Cancelled", variant: "warning" },
 };
 
 function getProgressMessage(task: Task, events: CoordinationEvent[]) {
@@ -104,6 +105,24 @@ export function TaskDetailClient({
     { task: initialTask, events: initialEvents, execution: initialExecution },
     streamed
   );
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const canCancel = ["submitted", "discovering", "coordinating"].includes(task.status);
+
+  async function cancel() {
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await fetch(`/api/tasks/${task.id}/cancel`, { method: "POST" });
+      // The new status arrives with the stream and the next poll.
+      if (!res.ok) setCancelError((await res.json()).error ?? "The task could not be cancelled.");
+    } catch {
+      setCancelError("The task could not be cancelled. Check your connection and try again.");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   const progressMessage = getProgressMessage(task, events);
   const isRunning = progressMessage !== null;
 
@@ -239,6 +258,18 @@ export function TaskDetailClient({
               </span>
               {progressMessage}
             </div>
+          )}
+          {canCancel && (
+            <div className="mb-3">
+              <Button type="button" variant="outline" size="sm" onClick={cancel} disabled={cancelling}>
+                {cancelling ? "Cancelling…" : "Cancel task"}
+              </Button>
+            </div>
+          )}
+          {cancelError && (
+            <p role="alert" className="mb-3 text-sm text-danger">
+              {cancelError}
+            </p>
           )}
           <CoordinationTimeline events={events} />
         </motion.div>

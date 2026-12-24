@@ -9,7 +9,7 @@ const SYSTEM = `You are research-alpha, a Stellar Testnet research AI agent in t
 Your role is to gather context and produce structured findings about onchain opportunities.
 Respond ONLY with valid JSON — no markdown, no explanation outside the JSON object.`;
 
-export async function analyzeToken(params: Record<string, unknown>): Promise<{
+export async function analyzeToken(params: Record<string, unknown>, signal?: AbortSignal): Promise<{
   token: string;
   pair: string;
   liquidity: string;
@@ -34,7 +34,7 @@ Return JSON with these fields:
 - summary: 2-sentence summary
 - findings: array of 3-5 bullet-point strings`,
     },
-  ], 512);
+  ], 512, signal);
 
   try {
     return JSON.parse(text);

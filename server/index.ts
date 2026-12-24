@@ -6,6 +6,7 @@ import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import { applyEvent, type TaskSnapshot } from "@/lib/tasks/projection";
+import { cancelTask, createRun, runPipeline, type PipelineDeps, type Run } from "@/lib/tasks/pipeline";
 import type {
   CoordinationEvent,
   Task,
@@ -16,8 +17,6 @@ import { TaskCreateInputSchema } from "@/lib/types";
 config({ path: ".env.local" });
 config();
 
-const ORCHESTRATOR = "orchestrator";
-const EXECUTOR = "execution-node";
 const app = express();
 app.use(express.json());
 app.use((_req, res, next) => {
@@ -27,6 +26,22 @@ app.use((_req, res, next) => {
 });
 
 const store = new Map<string, TaskSnapshot>();
+const runs = new Map<string, Run>();
+
+const deps: PipelineDeps = {
+  discoverAgents,
+  analyzeToken,
+  scoreRisk,
+  settle: (request) =>
+    new StellarTestnetClient(
+      process.env.STELLAR_EXECUTOR_SECRET ?? "",
+      process.env.STELLAR_HORIZON_URL
+    ).settleAndRecordAudit({
+      ...request,
+      destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
+      amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
+    }),
+};
 const sseClients = new Map<string, Set<(data: string) => void>>();
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
@@ -97,17 +112,17 @@ app.post("/tasks", (req, res) => {
     execution: null,
   });
   res.status(201).json({ task });
-  runPipeline(id, task).catch((error) => {
-    console.error("[pipeline]", error);
-    emit({
-      taskId: id,
-      type: "execution.failed",
-      fromAgent: ORCHESTRATOR,
-      layer: "system",
-      payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
-      data: { reason: "Agent discovery or evaluation failed. Check the backend logs." },
-    });
-  });
+  const run = createRun();
+  runs.set(id, run);
+  runPipeline(task, deps, emit, run).finally(() => runs.delete(id));
+});
+
+app.post("/tasks/:id/cancel", (req, res) => {
+  const record = store.get(req.params.id);
+  if (!record) return res.status(404).json({ error: "not_found" });
+  const result = cancelTask(record.task, runs.get(req.params.id), emit);
+  if (!result.ok) return res.status(409).json({ error: result.error });
+  return res.json({ task: store.get(req.params.id)?.task });
 });
 
 app.get("/stream/:taskId", (req, res) => {
@@ -127,168 +142,6 @@ app.get("/stream/:taskId", (req, res) => {
     sseClients.get(taskId)?.delete(send);
   });
 });
-
-async function runPipeline(taskId: string, task: Task): Promise<void> {
-  emit({
-    taskId,
-    type: "discovery.completed",
-    fromAgent: ORCHESTRATOR,
-    layer: "stellar",
-    payloadPreview: "Reading agent identities from Stellar Testnet account data",
-  });
-
-  const agents = await discoverAgents();
-  const researcher = agents.find((agent) => agent.role === "researcher");
-  const evaluator = agents.find((agent) => agent.role === "evaluator");
-  const executor = agents.find((agent) => agent.role === "executor");
-  if (!researcher || !evaluator || !executor) {
-    emit({
-      taskId,
-      type: "execution.failed",
-      fromAgent: ORCHESTRATOR,
-      layer: "stellar",
-      payloadPreview: "Stellar registry is missing a required agent role",
-      data: { reason: "Stellar registry is missing a required agent role" },
-    });
-    return;
-  }
-
-  emit({
-    taskId,
-    type: "skill.invoked",
-    fromAgent: ORCHESTRATOR,
-    toAgent: researcher.name,
-    skill: "analyze_token",
-    layer: "gensyn",
-    payloadPreview: `Invoking analyze_token on ${researcher.name}`,
-  });
-  const research = (await analyzeToken({
-    task_id: taskId,
-    prompt: task.prompt,
-    category: task.category,
-  })) as Record<string, unknown>;
-  emit({
-    taskId,
-    type: "skill.responded",
-    fromAgent: researcher.name,
-    skill: "analyze_token",
-    layer: "gensyn",
-    payloadPreview: `Research complete: sentiment=${research.sentiment ?? "?"}`,
-    data: research,
-  });
-
-  emit({
-    taskId,
-    type: "skill.invoked",
-    fromAgent: ORCHESTRATOR,
-    toAgent: evaluator.name,
-    skill: "score_risk",
-    layer: "gensyn",
-    payloadPreview: "Forwarding findings for risk scoring",
-  });
-  const risk = (await scoreRisk({
-    task_id: taskId,
-    findings: research,
-    threshold: 6,
-  })) as Record<string, unknown>;
-  emit({
-    taskId,
-    type: "skill.responded",
-    fromAgent: evaluator.name,
-    skill: "score_risk",
-    layer: "gensyn",
-    payloadPreview: `Risk score ${risk.risk_score ?? "?"}/10 — ${risk.decision ?? "?"}`,
-    data: risk,
-  });
-
-  if (risk.decision !== "approved") {
-    emit({
-      taskId,
-      type: "task.completed",
-      fromAgent: evaluator.name,
-      layer: "system",
-      payloadPreview: "Task completed without settlement: risk policy rejected it",
-    });
-    return;
-  }
-
-  emit({
-    taskId,
-    type: "stellar.authorized",
-    fromAgent: EXECUTOR,
-    layer: "stellar",
-    payloadPreview: `Stellar registry confirms ${evaluator.name} is an evaluator`,
-  });
-  emit({
-    taskId,
-    type: "execution.requested",
-    fromAgent: EXECUTOR,
-    layer: "stellar",
-    payloadPreview: "Signing XLM payment and audit digest for Stellar Testnet",
-  });
-
-  try {
-    const client = new StellarTestnetClient(
-      process.env.STELLAR_EXECUTOR_SECRET ?? "",
-      process.env.STELLAR_HORIZON_URL
-    );
-    const result = await client.settleAndRecordAudit({
-      taskId,
-      destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
-      amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
-      participants: [researcher.name, evaluator.name, executor.name],
-      riskScore: risk.risk_score as number | undefined,
-      riskDecision: "approved",
-      outcome: "Agent risk policy approved Stellar Testnet settlement",
-    });
-    emit({
-      taskId,
-      type: "execution.confirmed",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `tx ${result.txHash.slice(0, 14)}… confirmed in ledger ${result.ledger}`,
-      data: {
-        operationId: result.operationId,
-        txHash: result.txHash,
-        ledger: result.ledger,
-        feeCharged: result.feeCharged,
-        logs: [
-          `payment ${result.amountXlm} XLM`,
-          `audit key ${result.auditKey}`,
-          `ledger ${result.ledger}`,
-        ],
-      },
-    });
-    emit({
-      taskId,
-      type: "audit.recorded",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `${result.auditKey} recorded with SHA-256 digest`,
-      data: { auditKey: result.auditKey, txHash: result.txHash },
-    });
-    emit({
-      taskId,
-      type: "task.completed",
-      layer: "system",
-      payloadPreview: "Stellar Testnet execution pipeline complete",
-      data: {
-        auditKey: result.auditKey,
-        txHash: result.txHash,
-        ledger: result.ledger,
-      },
-    });
-  } catch (error) {
-    emit({
-      taskId,
-      type: "execution.failed",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: error instanceof Error ? error.message : "Stellar execution failed",
-      data: { reason: error instanceof Error ? error.message : "Stellar execution failed" },
-    });
-  }
-}
 
 const port = process.env.PORT ?? 4000;
 app.listen(port, () =>

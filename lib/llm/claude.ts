@@ -14,13 +14,14 @@ export type ClaudeMessage = {
 export async function callClaude(
   system: string,
   messages: ClaudeMessage[],
-  maxTokens = 1024
+  maxTokens = 1024,
+  signal?: AbortSignal
 ): Promise<string> {
   const groqApiKey = process.env.GROQ_API_KEY?.trim();
   if (groqApiKey) {
-    return callGroq(groqApiKey, system, messages, maxTokens);
+    return callGroq(groqApiKey, system, messages, maxTokens, signal);
   }
-  return callAnthropic(system, messages, maxTokens);
+  return callAnthropic(system, messages, maxTokens, signal);
 }
 
 /* ── Groq (OpenAI-compatible, free tier) ──────────────────────────────────── */
@@ -28,7 +29,8 @@ async function callGroq(
   apiKey: string,
   system: string,
   messages: ClaudeMessage[],
-  maxTokens: number
+  maxTokens: number,
+  signal?: AbortSignal
 ): Promise<string> {
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -47,7 +49,7 @@ async function callGroq(
         ...messages,
       ],
     }),
-    signal: AbortSignal.timeout(30000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
   });
 
   if (!res.ok) {
@@ -69,7 +71,8 @@ async function callGroq(
 async function callAnthropic(
   system: string,
   messages: ClaudeMessage[],
-  maxTokens: number
+  maxTokens: number,
+  signal?: AbortSignal
 ): Promise<string> {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   const client = new Anthropic({
@@ -86,7 +89,7 @@ async function callAnthropic(
       },
     ],
     messages,
-  });
+  }, { signal });
   const block = response.content[0];
   if (block.type !== "text") throw new Error("Unexpected content block type");
   return block.text;

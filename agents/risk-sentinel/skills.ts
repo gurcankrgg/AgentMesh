@@ -9,7 +9,7 @@ const SYSTEM = `You are risk-sentinel, a Stellar Testnet risk evaluation AI agen
 Your role is to score opportunities and make explicit go/no-go decisions.
 Respond ONLY with valid JSON — no markdown.`;
 
-export async function scoreRisk(params: Record<string, unknown>): Promise<{
+export async function scoreRisk(params: Record<string, unknown>, signal?: AbortSignal): Promise<{
   risk_score: number;
   decision: "approved" | "rejected";
   threshold: number;
@@ -36,7 +36,7 @@ Return JSON:
 - rationale: one-sentence explanation
 - factors: array of 3-4 risk factor strings`,
     },
-  ], 512);
+  ], 512, signal);
 
   try {
     const result = JSON.parse(text);

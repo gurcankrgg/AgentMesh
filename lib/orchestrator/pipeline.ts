@@ -6,7 +6,7 @@
  */
 import { discoverAgents } from "@/lib/stellar/registry";
 import { AXLClient } from "@/lib/axl/client";
-import { appendEvent, updateTaskFromEvent, getTask } from "@/lib/store/tasks";
+import { appendEvent, getTask } from "@/lib/store/tasks";
 import bus from "@/lib/events/bus";
 import { nanoid } from "nanoid";
 import type { Agent, CoordinationEvent } from "@/lib/types";
@@ -21,7 +21,6 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
     timestamp: new Date().toISOString(),
   };
   appendEvent(full);
-  updateTaskFromEvent(full);
   bus.publish(full);
 }
 
@@ -196,7 +195,6 @@ async function runViaAXL(
   }
 
   if (riskResult.decision !== "approved") {
-    emit({ taskId, type: "execution.failed", fromAgent: sentinel.name, layer: "stellar", payloadPreview: `Risk rejected (score ${riskResult.risk_score}/10)` });
     emit({ taskId, type: "task.completed", layer: "system", payloadPreview: "Task completed: no-go decision" });
     return;
   }
@@ -313,7 +311,6 @@ async function runDirect(
   }
 
   if (riskResult.decision !== "approved") {
-    emit({ taskId, type: "execution.failed", fromAgent: sentinel.name, layer: "stellar", payloadPreview: `Risk rejected (score ${riskResult.risk_score}/10 < 6.0 threshold)` });
     emit({ taskId, type: "task.completed", layer: "system", payloadPreview: "Task completed: no-go decision from risk-sentinel" });
     return;
   }

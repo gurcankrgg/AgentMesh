@@ -5,9 +5,9 @@ import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
+import { applyEvent, type TaskSnapshot } from "@/lib/tasks/projection";
 import type {
   CoordinationEvent,
-  ExecutionResult,
   Task,
   TaskCreateInput,
 } from "@/lib/types";
@@ -26,13 +26,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-type TaskRecord = {
-  task: Task;
-  events: CoordinationEvent[];
-  execution: ExecutionResult | null;
-};
-
-const store = new Map<string, TaskRecord>();
+const store = new Map<string, TaskSnapshot>();
 const sseClients = new Map<string, Set<(data: string) => void>>();
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
@@ -42,78 +36,8 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
     timestamp: new Date().toISOString(),
   };
   const record = store.get(full.taskId);
-  if (record) {
-    record.events.push(full);
-    record.task.updatedAt = full.timestamp;
-    updateStatus(record.task, full);
-    if (full.type === "execution.confirmed" && full.data) {
-      const data = full.data as Record<string, unknown>;
-      record.execution = {
-        taskId: full.taskId,
-        operationId: String(data.operationId ?? ""),
-        txHash: data.txHash as string | undefined,
-        ledger: data.ledger as number | undefined,
-        feeCharged: data.feeCharged as string | undefined,
-        status: "succeeded",
-        logs: (data.logs as string[]) ?? [],
-        chain: "stellar-testnet",
-        startedAt: full.timestamp,
-        completedAt: full.timestamp,
-      };
-    }
-  }
+  if (record) store.set(full.taskId, applyEvent(record, full));
   sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
-}
-
-function updateStatus(task: Task, event: CoordinationEvent): void {
-  switch (event.type) {
-    case "task.submitted":
-      task.status = "submitted";
-      break;
-    case "discovery.completed":
-      if (task.status === "submitted") task.status = "discovering";
-      break;
-    case "skill.invoked":
-      if (task.status === "submitted" || task.status === "discovering") {
-        task.status = "coordinating";
-      }
-      break;
-    case "skill.responded":
-      if (event.skill === "score_risk" && event.data) {
-        const data = event.data as Record<string, unknown>;
-        task.riskScore = data.risk_score as number | undefined;
-        task.riskDecision =
-          data.decision === "approved" || data.decision === "rejected"
-            ? data.decision
-            : undefined;
-        if (data.rationale) task.finalSummary = String(data.rationale);
-      }
-      break;
-    case "execution.requested":
-      task.status = "execution-pending";
-      break;
-    case "execution.confirmed": {
-      task.status = "execution-complete";
-      const data = event.data as Record<string, unknown> | undefined;
-      task.executionTxHash = data?.txHash as string | undefined;
-      task.executionLedger = data?.ledger as number | undefined;
-      break;
-    }
-    case "audit.recorded":
-      task.auditKey = (event.data?.auditKey as string | undefined) ??
-        event.payloadPreview?.split(" ")[0];
-      break;
-    case "execution.failed":
-      task.status = "failed";
-      break;
-    case "task.completed":
-      task.status = "execution-complete";
-      break;
-  }
-
-  if (event.fromAgent && !task.participants.includes(event.fromAgent)) {
-    task.participants.push(event.fromAgent);
-  }
 }
 
 app.get("/health", (_req, res) =>
@@ -181,6 +105,7 @@ app.post("/tasks", (req, res) => {
       fromAgent: ORCHESTRATOR,
       layer: "system",
       payloadPreview: "Agent discovery or evaluation failed. Check the backend logs.",
+      data: { reason: "Agent discovery or evaluation failed. Check the backend logs." },
     });
   });
 });
@@ -223,6 +148,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       fromAgent: ORCHESTRATOR,
       layer: "stellar",
       payloadPreview: "Stellar registry is missing a required agent role",
+      data: { reason: "Stellar registry is missing a required agent role" },
     });
     return;
   }
@@ -359,6 +285,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
       fromAgent: EXECUTOR,
       layer: "stellar",
       payloadPreview: error instanceof Error ? error.message : "Stellar execution failed",
+      data: { reason: error instanceof Error ? error.message : "Stellar execution failed" },
     });
   }
 }

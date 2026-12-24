@@ -1,5 +1,5 @@
 import { StellarTestnetClient } from "@/lib/stellar/client";
-import { appendEvent, updateTaskFromEvent } from "@/lib/store/tasks";
+import { appendEvent } from "@/lib/store/tasks";
 import bus from "@/lib/events/bus";
 import { nanoid } from "nanoid";
 import type { CoordinationEvent } from "@/lib/types";
@@ -13,7 +13,6 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
     timestamp: new Date().toISOString(),
   };
   appendEvent(full);
-  updateTaskFromEvent(full);
   bus.publish(full);
 }
 

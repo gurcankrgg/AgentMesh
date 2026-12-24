@@ -62,6 +62,7 @@ export const TaskSchema = z.object({
   executionLedger: z.number().optional(),
   auditKey: z.string().optional(),
   finalSummary: z.string().optional(),
+  failureReason: z.string().optional(),
 });
 export type Task = z.infer<typeof TaskSchema>;
 

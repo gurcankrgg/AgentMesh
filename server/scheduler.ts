@@ -64,7 +64,7 @@ export class TaskScheduler {
   private entries: QueueEntry[] = [];
   private runningIds = new Set<string>();
   private queuedIds = new Set<string>();
-  private allEntries = new Map<string, QueueEntry>();
+
 
   constructor(options?: number | SchedulerLimits, waiting?: number) {
     let opts: SchedulerLimits = {};
@@ -184,7 +184,7 @@ export class TaskScheduler {
         started: false,
       };
       this.entries.push(entry);
-      this.allEntries.set(taskId, entry);
+
     });
   }
 
@@ -241,8 +241,6 @@ export class TaskScheduler {
     try {
       const result = await task();
       return result;
-    } catch (error) {
-      throw error;
     } finally {
       this.activeCount = Math.max(0, this.activeCount - 1);
       this.runningIds.delete(taskId);

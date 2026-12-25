@@ -38,8 +38,6 @@ export const TaskCategorySchema = z.enum([
 export type TaskCategory = z.infer<typeof TaskCategorySchema>;
 
 export const TaskStatusSchema = z.enum([
-  "queued",
-  "running",
   "submitted",
   "discovering",
   "coordinating",
@@ -57,15 +55,18 @@ export const TaskSchema = z.object({
   status: TaskStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Number of events recorded for the task; increases with every change. */
+  revision: z.number().int().positive().optional(),
   participants: z.array(z.string()).default([]),
-  runState: z.enum(["queued", "running", "completed"]).optional(),
-  queuePosition: z.number().int().nonnegative().optional(),
   riskScore: z.number().min(0).max(10).optional(),
   riskDecision: z.enum(["approved", "rejected"]).optional(),
   executionTxHash: z.string().optional(),
   executionLedger: z.number().optional(),
   auditKey: z.string().optional(),
   finalSummary: z.string().optional(),
+  failureReason: z.string().optional(),
+  runState: z.enum(["queued", "running", "completed"]).optional(),
+  archivedAt: z.string().optional(),
 });
 export type Task = z.infer<typeof TaskSchema>;
 
@@ -124,11 +125,17 @@ export const ExecutionResultSchema = z.object({
   txHash: z.string().optional(),
   ledger: z.number().optional(),
   feeCharged: z.string().optional(),
+  auditKey: z.string().optional(),
+  sourceAccount: z.string().optional(),
+  destinationAccount: z.string().optional(),
+  amountXlm: z.string().optional(),
+  participants: z.array(z.string()).optional(),
   chain: z.literal("stellar-testnet").default("stellar-testnet"),
   startedAt: z.string(),
   completedAt: z.string().optional(),
   logs: z.array(z.string()).default([]),
   errorMessage: z.string().optional(),
+  blockedReason: z.string().optional(),
 });
 export type ExecutionResult = z.infer<typeof ExecutionResultSchema>;
 

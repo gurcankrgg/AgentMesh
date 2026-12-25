@@ -4,9 +4,11 @@ import {
   TaskCreateInputSchema,
   type CoordinationEvent,
   type ExecutionResult,
+  type PaymentIntentBinding,
   type Task,
   type TaskCreateInput,
 } from "@/lib/types";
+import { PaymentIntentError } from "@/lib/payments/intent";
 
 export type TaskRecord = {
   task: Task;
@@ -21,6 +23,7 @@ type CreateTaskOptions = {
   isConfigured: () => boolean;
   canAccept?: () => boolean;
   launch: (task: Task) => void;
+  bindPaymentIntent?: (input: TaskCreateInput) => PaymentIntentBinding | undefined;
   /** Secret returned only to the submitter; needed to cancel the task. */
   cancelTokenFor?: (taskId: string) => string;
 };
@@ -28,9 +31,24 @@ type CreateTaskOptions = {
 // Visible ASCII without spaces, so repeated headers joined by ", " are rejected.
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,255}$/;
 
-/** Ignores JSON key order, unknown fields, and surrounding whitespace. */
-function fingerprint({ title, prompt, category }: TaskCreateInput): string {
-  return JSON.stringify([title.trim(), prompt.trim(), category]);
+/**
+ * Binds the Idempotency-Key to the task payload and the reviewed payment
+ * intent. Ignores JSON key order, unknown fields, and surrounding whitespace.
+ */
+function fingerprint({
+  title,
+  prompt,
+  category,
+  intentId,
+  intentDigest,
+}: TaskCreateInput): string {
+  return JSON.stringify([
+    title.trim(),
+    prompt.trim(),
+    category,
+    intentId ?? null,
+    intentDigest ?? null,
+  ]);
 }
 
 /**
@@ -42,6 +60,7 @@ export function createTaskHandler({
   isConfigured,
   canAccept,
   launch,
+  bindPaymentIntent,
   cancelTokenFor,
 }: CreateTaskOptions): RequestHandler {
   const reservations = new Map<string, Reservation>();
@@ -75,7 +94,10 @@ export function createTaskHandler({
         });
         return;
       }
-      res.status(200).json({ task: reservation.task, cancelToken: cancelTokenFor?.(reservation.task.id) });
+      res.status(200).json({
+        task: reservation.task,
+        cancelToken: cancelTokenFor?.(reservation.task.id),
+      });
       return;
     }
 
@@ -90,6 +112,19 @@ export function createTaskHandler({
       return;
     }
 
+    let paymentIntent: PaymentIntentBinding | undefined;
+    if (bindPaymentIntent) {
+      try {
+        paymentIntent = bindPaymentIntent(input);
+      } catch (error) {
+        if (error instanceof PaymentIntentError) {
+          res.status(error.status).json({ error: error.code, message: error.message });
+          return;
+        }
+        throw error;
+      }
+    }
+
     const id = nanoid(8);
     const now = new Date().toISOString();
     const task: Task = {
@@ -102,6 +137,7 @@ export function createTaskHandler({
       updatedAt: now,
       revision: 1,
       participants: [],
+      ...(paymentIntent ? { paymentIntent } : {}),
     };
     store.set(id, {
       task,

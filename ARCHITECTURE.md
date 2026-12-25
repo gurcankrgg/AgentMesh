@@ -59,6 +59,14 @@ The memo is `agentmesh:<task-id>`. The audit payload hashes the task ID, partici
 
 Because payment and audit operations share one envelope, Stellar&apos;s transaction atomicity guarantees that either all operations commit or none do.
 
+## Payment review and consent
+
+Dashboard execution requests start with `POST /payment-intents/preview`. The backend reads the current environment configuration, derives the source public key from the executor seed without exposing the secret, and returns the network, source public key, destination, exact amount, a configuration digest, and an expiry. Previews live in backend memory for five minutes and are single-use.
+
+Confirming a request sends the preview ID and digest to `POST /tasks`. The backend rejects the request if the preview is missing, expired, already consumed, or if the current configuration no longer matches the previewed digest. The confirmed values are stored with the task and are the only values passed to the settlement executor. Cancelling calls `DELETE /payment-intents/:id` and discards the preview without creating a task.
+
+Read-only categories (`research`, `risk-analysis`, and `wallet-monitoring`) require no preview and never invoke the executor. Execution requests still pass through the research and risk pipeline, and the risk approval gate remains mandatory before signing.
+
 ## Read-only verification and audit history
 
 Two read-only views consume the same ledger evidence without touching a signing key:
@@ -96,11 +104,12 @@ an end) is visible instead of being buried in logs.
 
 Trace records and JSON log lines pass through `sanitizeTraceRecord` and
 `redactText`, which drop prompts, provider bodies, keys and account secrets.
-
 ## Security boundaries
 
 - Secret seeds are server-side only and excluded by `.gitignore`.
 - Bootstrap writes `.env.local` with filesystem mode `0600` and does not print secrets.
+- Payment previews expose only public values and a digest; secrets never enter an API response or the browser.
+- Consent is bound to the previewed values and rejected when configuration drifts or the preview expires.
 - Every execution explicitly uses `Networks.TESTNET`.
 - Public keys are validated with Stellar StrKey before transaction construction.
 - Horizon provides sequence numbers, fee data, and the base reserve immediately before signing.
@@ -139,6 +148,13 @@ and refuses new model calls once `LLM_MAX_REQUESTS_PER_TASK` or
 
 - Missing agent accounts stop discovery with a visible event.
 - A non-evaluator peer cannot invoke execution.
+- Missing or invalid signing configuration fails before a preview or submission proceeds.
+- Stale, expired, cancelled, or reused payment previews are rejected before task creation.
+- Configuration drift after confirmation stops execution with an `execution.failed` event.
+- Horizon rejection produces an `execution.failed` event.
+- A rejected risk decision completes without a payment transaction.
+- Read-only categories complete without invoking the executor.
+
 - Missing or invalid signing configuration fails before submission.
 - A settlement preflight failure (malformed amount, missing account, insufficient funds, or unavailable Horizon) produces an `execution.failed` event before signing. See the [runbook](./STELLAR_TESTNET.md#preflight-a-settlement) for its assumptions.
 - Horizon rejection produces an `execution.failed` event.
@@ -147,7 +163,6 @@ and refuses new model calls once `LLM_MAX_REQUESTS_PER_TASK` or
 
 - An operator pause emits `execution.paused`, keeps the task pending with an explicit reason, and leaves receipts and in-flight submissions untouched.
 - The local AXL simulator is a development-only transport fixture and never executes Stellar or model calls.
-
 ## Deployment
 
 Vercel hosts the Next.js UI and proxies task requests and live events to the Express service on Render. Set the Vercel Production variable `BACKEND_URL` to the Render service's base URL and redeploy Vercel when that URL changes.

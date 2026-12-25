@@ -7,6 +7,16 @@ versioning for repository releases while it remains experimental.
 
 ### Added
 
+- Server-generated, expiring payment previews that bind dashboard execution
+  requests to the displayed Testnet network, source public key, destination,
+  and exact amount.
+- Consent confirmation that rejects stale configuration drift, cancelled
+  previews, and reused or expired previews.
+- Read-only task categories that complete without invoking the settlement
+  executor.
+- Tests covering confirmation, cancellation, configuration drift, expiry,
+  read-only categories, and the risk rejection gate with a fake executor.
+
 - `GET /ready` and `pnpm stack:doctor`, which report provider, settlement,
   Testnet, agent-discovery, and optional AXL readiness. `/health` remains a
   dependency-free liveness check.
@@ -79,7 +89,6 @@ versioning for repository releases while it remains experimental.
 
 - `/api/topology` no longer invents `last_seen` times or returns demo peers when
   the AXL node is unavailable.
-
 ## [0.1.0] - 2026-12-13
 
 First public Testnet reference release.

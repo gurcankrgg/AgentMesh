@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { ArrowRight, Clock, CheckCircle, XCircle, Loader2, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { watchTaskList } from "@/lib/tasks/watch";
 import { relativeTime } from "@/lib/utils";
 import type { Task } from "@/lib/types";
 
@@ -13,24 +14,17 @@ export default function TasksPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetch("/api/tasks")
-      .then((r) => r.json())
-      .then((d) => {
-        setTasks(d.tasks ?? []);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
-
-    const interval = setInterval(() => {
-      fetch("/api/tasks")
-        .then((r) => r.json())
-        .then((d) => setTasks(d.tasks ?? []))
-        .catch(() => {});
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, []);
+  useEffect(
+    () =>
+      watchTaskList(
+        (next) => {
+          if (next) setTasks(next);
+          setLoading(false);
+        },
+        { intervalMs: 3000 }
+      ),
+    []
+  );
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">

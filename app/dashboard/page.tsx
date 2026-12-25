@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea, Label } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { openTaskSync } from "@/lib/tasks/sync";
 import { cn } from "@/lib/utils";
 import type { TaskCategory, TaskCreateInput } from "@/lib/types";
 
@@ -126,6 +127,9 @@ export default function DashboardPage() {
         throw new Error(data.error ?? "Request failed");
       }
       const { task } = await res.json();
+      const sync = openTaskSync();
+      sync.announce(task.id, task.revision);
+      sync.close();
       router.push(`/tasks/${task.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unknown error");

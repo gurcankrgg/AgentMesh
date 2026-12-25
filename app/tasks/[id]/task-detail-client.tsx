@@ -1,5 +1,7 @@
 "use client";
 
+import { DurationBreakdown } from "@/components/duration-breakdown";
+import { collectTraces } from "@/lib/tracing/trace";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -18,9 +20,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { CoordinationTimeline } from "@/components/coordination-timeline";
+import type { SettlementPauseState } from "@/lib/stellar/settlement-pause";
 import { ExecutionPanel } from "@/components/execution-panel";
+import { ReportExportButton } from "@/components/report-export-button";
+import { nextTopologyState } from "@/lib/axl/peer-health";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
+import { applyEvent } from "@/lib/tasks/projection";
 import { AGENT_MESH } from "@/lib/constants";
 import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
 import type {
@@ -93,20 +99,24 @@ export function TaskDetailClient({
   task: initialTask,
   events: initialEvents,
   execution: initialExecution,
+  onRevision,
 }: {
   task: Task;
   events: CoordinationEvent[];
   execution: ExecutionResult | null;
+  onRevision: (revision: number | undefined) => void;
 }) {
   const [live, setLive] = useState({ task: initialTask, events: initialEvents, execution: initialExecution });
-  const [topology, setTopology] = useState<TopologySnapshot | null>(null);
+  const [topology, setTopology] = useState<TopologySnapshot | null | undefined>(undefined);
   // Polling takes over when its event history catches up to the stream.
   const snapshot = live.events.length > initialEvents.length
     ? live
     : { task: initialTask, events: initialEvents, execution: initialExecution };
   const { task, events, execution } = snapshot;
-  const progressMessage = getProgressMessage(task, events);
+  const progressMessage = task.runState === "queued" ? "Queued for processing" : getProgressMessage(task, events);
   const isRunning = progressMessage !== null;
+
+  useEffect(() => onRevision(task.revision), [onRevision, task.revision]);
 
   /* SSE subscription for real-time coordination events */
   useEffect(() => {
@@ -152,6 +162,7 @@ export function TaskDetailClient({
           }
           return { task: next, events: [...previous.events, event], execution: nextExecution };
         });
+        setLive((previous) => applyEvent(previous, event));
       } catch {
         /* ignore malformed messages */
       }
@@ -160,21 +171,45 @@ export function TaskDetailClient({
     return () => es.close();
   }, [task.id, isRunning]);
 
-  /* Poll AXL topology every 5s */
+  const [settlementPause, setSettlementPause] = useState<SettlementPauseState | null>(null);
+  /* Poll the operator pause state so the panel reflects live configuration */
   useEffect(() => {
-    async function fetchTopology() {
+    async function fetchSettlementPause() {
       try {
-        const res = await fetch("/api/topology");
+        const res = await fetch("/api/settlement/pause", { cache: "no-store" });
         if (!res.ok) return;
-        const data = await res.json();
-        setTopology(data.topology ?? null);
+        setSettlementPause(await res.json());
       } catch {
         /* ignore */
       }
     }
-    fetchTopology();
-    const t = setInterval(fetchTopology, 5000);
+    fetchSettlementPause();
+    const t = setInterval(fetchSettlementPause, 15_000);
     return () => clearInterval(t);
+  }, []);
+
+  /* Poll AXL topology, waiting 5s after each response so polls never overlap */
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    async function pollTopology() {
+      let received: TopologySnapshot | null = null;
+      try {
+        const res = await fetch("/api/topology", { signal: AbortSignal.timeout(15_000) });
+        if (res.ok) received = (await res.json()).topology ?? null;
+      } catch {
+        /* a failed poll marks the last snapshot stale below */
+      }
+      if (cancelled) return;
+      setTopology((previous) => nextTopologyState(previous, received, Date.now()));
+      timer = setTimeout(pollTopology, 5000);
+    }
+    pollTopology();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   const statusMeta = STATUS_BADGE[task.status];
@@ -198,6 +233,12 @@ export function TaskDetailClient({
         <Separator orientation="vertical" className="h-4" />
         <span className="font-mono text-xs text-foreground-dim">{task.id}</span>
         <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+        <span className="flex flex-wrap items-center gap-2">
+          <ReportExportButton task={task} events={events} execution={execution} />
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/reports/view">Open report viewer</Link>
+          </Button>
+        </span>
         <span className="ml-auto font-mono text-xs text-foreground-dim">
           {relativeTime(task.createdAt)}
         </span>
@@ -273,6 +314,7 @@ export function TaskDetailClient({
               {progressMessage}
             </div>
           )}
+          <DurationBreakdown traces={collectTraces(events)} />
           <CoordinationTimeline events={events} />
         </motion.div>
 
@@ -283,7 +325,7 @@ export function TaskDetailClient({
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.45, delay: 0.15 }}
           >
-            <ExecutionPanel execution={execution} taskStatus={task.status} />
+            <ExecutionPanel settlementPause={settlementPause} execution={execution} taskStatus={task.status} />
           </motion.div>
 
           <motion.div
@@ -345,6 +387,13 @@ export function TaskDetailClient({
                 <h3 className="font-semibold text-foreground">{task.title}</h3>
               </div>
             </div>
+
+            {task.archivedAt && (
+              <p className="mb-6 text-sm text-foreground-muted">
+                History archived on {new Date(task.archivedAt).toLocaleString()} —
+                verbose event payloads pruned, audit receipt retained.
+              </p>
+            )}
 
             {task.finalSummary && (
               <p className="mb-6 text-sm leading-relaxed text-foreground-muted max-w-2xl">

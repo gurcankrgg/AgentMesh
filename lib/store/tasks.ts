@@ -8,6 +8,7 @@ import {
   type ExecutionResult,
 } from "@/lib/types";
 import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
+import { applyEvent } from "@/lib/tasks/projection";
 
 // Vercel: filesystem is read-only except /tmp
 const DB_PATH = process.env.VERCEL
@@ -45,6 +46,7 @@ export function getTask(id: string): TaskRecord | undefined {
   return readDB()[id];
 }
 
+/** Adds the event to the task's history and applies it to the task. */
 export function appendEvent(event: CoordinationEvent): void {
   const db = readDB();
   const record = db[event.taskId];
@@ -91,6 +93,7 @@ export function updateTaskFromEvent(event: CoordinationEvent): void {
     task.participants.push(event.fromAgent);
   }
 
+  db[event.taskId] = applyEvent(record, event);
   writeDB(db);
 }
 

@@ -8,6 +8,12 @@
 import { exitOnBadConfig } from "@/lib/config/load-env";
 import { AgentRunner } from "@/agents/shared/runner";
 import { describeRiskOutcome } from "@/lib/risk/policy";
+import { modelCallerFor } from "@/lib/llm/claude";
+import {
+  getTaskUsageCollector,
+  isUsageLimitValue,
+  readUsageLimits,
+} from "@/lib/llm/usage";
 import { scoreRisk, decideGoNoGo } from "./skills";
 
 const AGENT_NAME = "risk-sentinel";
@@ -32,7 +38,13 @@ runner.skill("score_risk", async (params, fromPeerId) => {
     payloadPreview: "Evaluating research findings for risk",
   });
 
-  const result = await scoreRisk(params);
+  const usage = getTaskUsageCollector(
+    taskId ?? "unknown",
+    isUsageLimitValue(params.usage_budget)
+      ? params.usage_budget
+      : readUsageLimits()
+  );
+  const result = await scoreRisk(params, modelCallerFor(usage));
 
   await runner["emit"]({
     taskId: taskId ?? "unknown",

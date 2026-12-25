@@ -4,6 +4,7 @@ import { appendEvent } from "@/lib/store/tasks";
 import bus from "@/lib/events/bus";
 import { meetsRiskThreshold } from "@/lib/risk/policy";
 import { nanoid } from "nanoid";
+import { allowsSettlement, planTaskStages } from "@/lib/policy/categories";
 import type { CoordinationEvent } from "@/lib/types";
 
 const AGENT_NAME = "execution-node";
@@ -20,9 +21,32 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
 
 export async function executeIntent(params: Record<string, unknown>): Promise<void> {
   const taskId = String(params.task_id ?? "unknown");
+  const category = typeof params.category === "string" ? params.category : undefined;
+  const decision = params.approved === true ? "approved" : "rejected";
+
   if (params.approved !== true || !meetsRiskThreshold(params.risk_score)) {
     throw new Error("Settlement refused: no approved risk evaluation");
   }
+
+  /* Defense in depth: only an approved execution request may reach settlement. */
+  if (!allowsSettlement(category, decision)) {
+    const plan = planTaskStages(category, decision === "approved" ? "approved" : "rejected");
+    emit({
+      taskId,
+      type: "task.completed",
+      fromAgent: AGENT_NAME,
+      layer: "system",
+      payloadPreview: `Settlement refused: ${category ?? "unknown"} tasks are read-only`,
+      data: {
+        outcome: plan.outcome,
+        settlement: "refused",
+        stages: plan.stages,
+        summary: plan.summary,
+      },
+    });
+    return;
+  }
+
   const participants = ["research-alpha", "risk-sentinel", AGENT_NAME];
   const settings = executionConfig(process.env);
   const client = new StellarTestnetClient(settings.secret, settings.horizonUrl);
@@ -50,7 +74,7 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
     participants,
     riskScore: params.risk_score as number | undefined,
     riskDecision: "approved",
-    outcome: "Agent risk policy approved Stellar Testnet settlement",
+    outcome: "Approved execution request settled on Stellar Testnet",
   });
 
   emit({
@@ -64,7 +88,7 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
       txHash: result.txHash,
       ledger: result.ledger,
       feeCharged: result.feeCharged,
-        auditArtifact: result.auditArtifact,
+      auditArtifact: result.auditArtifact,
       auditKey: result.auditKey,
       sourceAccount: result.sourceAccount,
       destinationAccount: result.destinationAccount,
@@ -96,6 +120,10 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
     layer: "system",
     payloadPreview: "Stellar Testnet execution pipeline complete",
     data: {
+      outcome: "settled",
+      settlement: "submitted",
+      summary:
+        "Approved execution settled on Stellar Testnet with an atomic audit record.",
       auditKey: result.auditKey,
       operationId: result.operationId,
       txHash: result.txHash,

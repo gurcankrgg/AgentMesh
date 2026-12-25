@@ -10,10 +10,13 @@ import {
   BadgeCheck,
   Cpu,
   ExternalLink,
+  Gauge,
   Loader2,
   Orbit,
   Network,
+  ShieldCheck,
   Sparkles,
+  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,11 +30,14 @@ import { nextTopologyState } from "@/lib/axl/peer-health";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
 import { applyEvent } from "@/lib/tasks/projection";
+import { loadCancelToken } from "@/lib/tasks/cancel-token";
 import { AGENT_MESH } from "@/lib/constants";
+import { resolveCategoryPolicy, STAGE_META } from "@/lib/policy/categories";
 import type {
   CoordinationEvent,
   ExecutionResult,
   Task,
+  TaskUsageSummary,
   TopologySnapshot,
 } from "@/lib/types";
 
@@ -65,7 +71,9 @@ const STATUS_BADGE: Record<
   coordinating: { label: "Agents coordinating", variant: "gensyn" },
   "execution-pending": { label: "Execution pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
+  completed: { label: "Read-only complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
+  cancelled: { label: "Cancelled", variant: "warning" },
 };
 
 function getProgressMessage(task: Task, events: CoordinationEvent[]) {
@@ -111,7 +119,36 @@ export function TaskDetailClient({
     ? live
     : { task: initialTask, events: initialEvents, execution: initialExecution };
   const { task, events, execution } = snapshot;
-  const progressMessage = task.runState === "queued" ? "Queued for processing" : getProgressMessage(task, events);
+  const progressMessage =
+    task.runState === "queued" && task.status !== "cancelled" ? "Queued for processing" : getProgressMessage(task, events);
+  const [cancelToken, setCancelToken] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  // Read after mount: the server render has no access to the browser's storage.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setCancelToken(loadCancelToken(task.id));
+  }, [task.id]);
+  const canCancel = cancelToken !== null && ["submitted", "discovering", "coordinating"].includes(task.status);
+
+  async function cancel() {
+    if (!cancelToken) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await fetch(`/api/tasks/${task.id}/cancel`, {
+        method: "POST",
+        headers: { "X-Cancel-Token": cancelToken },
+      });
+      // The new status arrives with the stream and the next poll.
+      if (!res.ok) setCancelError((await res.json()).error ?? "The task could not be cancelled.");
+    } catch {
+      setCancelError("The task could not be cancelled. Check your connection and try again.");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   const isRunning = progressMessage !== null;
 
   useEffect(() => onRevision(task.revision), [onRevision, task.revision]);
@@ -176,7 +213,48 @@ export function TaskDetailClient({
   }, []);
 
   const statusMeta = STATUS_BADGE[task.status];
-  const isComplete = task.status === "execution-complete";
+  const policy = resolveCategoryPolicy(task.category);
+  const expectedStages = task.stages ?? policy.stages;
+  const isComplete =
+    task.status === "execution-complete" || task.status === "completed";
+  const outcome = task.outcome ?? (isComplete ? "settled" : undefined);
+  const stageChips = [
+    { icon: Orbit, label: "Stellar discovery", color: "text-stellar", bg: "bg-stellar-soft", border: "border-stellar/30" },
+    { icon: Network, label: "AXL coordination", color: "text-gensyn", bg: "bg-gensyn-soft", border: "border-gensyn/30" },
+    ...expectedStages.map((stage) =>
+      stage === "settlement"
+        ? { icon: Sparkles, label: "Stellar settlement", color: "text-settlement", bg: "bg-settlement-soft", border: "border-settlement/30" }
+        : { icon: Cpu, label: STAGE_META[stage].label, color: "text-gensyn", bg: "bg-gensyn-soft", border: "border-gensyn/30" }
+    ),
+    ...(policy.settlement === "forbidden"
+      ? [{ icon: ShieldCheck, label: "Read-only outcome", color: "text-foreground-muted", bg: "bg-card-elevated", border: "border-border" }]
+      : []),
+  ];
+  const showResult = isComplete || task.status === "failed";
+  const resultVariant =
+    outcome === "settled"
+      ? {
+          Icon: BadgeCheck,
+          label: "Task complete",
+          container: "border-success/30 bg-success/5",
+          iconWrap: "border-success/40 bg-success/10",
+          icon: "text-success",
+        }
+      : outcome === "read-only"
+        ? {
+            Icon: ShieldCheck,
+            label: "Read-only result",
+            container: "border-stellar/30 bg-stellar-soft/20",
+            iconWrap: "border-stellar/40 bg-stellar-soft",
+            icon: "text-stellar",
+          }
+        : {
+            Icon: XCircle,
+            label: "No settlement",
+            container: "border-danger/30 bg-danger/5",
+            iconWrap: "border-danger/40 bg-danger/10",
+            icon: "text-danger",
+          };
 
   return (
     <div className="mx-auto w-full max-w-7xl px-6 py-8">
@@ -229,11 +307,7 @@ export function TaskDetailClient({
         animate={{ opacity: 1 }}
         transition={{ delay: 0.1 }}
       >
-        {[
-          { icon: Orbit, label: "Stellar discovery", color: "text-stellar", bg: "bg-stellar-soft", border: "border-stellar/30" },
-          { icon: Network, label: "AXL coordination", color: "text-gensyn", bg: "bg-gensyn-soft", border: "border-gensyn/30" },
-          { icon: Sparkles, label: "Stellar settlement", color: "text-settlement", bg: "bg-settlement-soft", border: "border-settlement/30" },
-        ].map(({ icon: Icon, label, color, bg, border }) => (
+        {stageChips.map(({ icon: Icon, label, color, bg, border }) => (
           <span
             key={label}
             className={cn(
@@ -278,6 +352,18 @@ export function TaskDetailClient({
             </div>
           )}
           <DurationBreakdown traces={collectTraces(events)} />
+          {canCancel && (
+            <div className="mb-3">
+              <Button type="button" variant="outline" size="sm" onClick={cancel} disabled={cancelling}>
+                {cancelling ? "Cancelling…" : "Cancel task"}
+              </Button>
+            </div>
+          )}
+          {cancelError && (
+            <p role="alert" className="mb-3 text-sm text-danger">
+              {cancelError}
+            </p>
+          )}
           <CoordinationTimeline events={events} />
         </motion.div>
 
@@ -298,6 +384,16 @@ export function TaskDetailClient({
           >
             <TopologyWidget snapshot={topology} />
           </motion.div>
+
+          {task.usage && (
+            <motion.div
+              initial={{ opacity: 0, x: 16 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.45, delay: 0.22 }}
+            >
+              <UsageSummaryCard usage={task.usage} />
+            </motion.div>
+          )}
 
           {task.participants.length > 0 && (
             <motion.div
@@ -330,7 +426,7 @@ export function TaskDetailClient({
       </div>
 
       {/* Final result / audit subname */}
-      {isComplete && (
+      {showResult && (
         <motion.div
           className="mt-8"
           initial={{ opacity: 0, y: 24 }}
@@ -338,14 +434,29 @@ export function TaskDetailClient({
           transition={{ duration: 0.5, delay: 0.1 }}
         >
           <Separator className="mb-8" />
-          <div className="rounded-2xl border border-success/30 bg-success/5 p-8">
+          <div
+            className={cn(
+              "rounded-2xl border p-8",
+              resultVariant.container
+            )}
+          >
             <div className="mb-4 flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full border border-success/40 bg-success/10">
-                <BadgeCheck className="h-5 w-5 text-success" />
+              <div
+                className={cn(
+                  "flex h-10 w-10 items-center justify-center rounded-full border",
+                  resultVariant.iconWrap
+                )}
+              >
+                <resultVariant.Icon className={cn("h-5 w-5", resultVariant.icon)} />
               </div>
               <div>
-                <div className="font-mono text-xs uppercase tracking-wider text-success">
-                  Task complete
+                <div
+                  className={cn(
+                    "font-mono text-xs uppercase tracking-wider",
+                    resultVariant.icon
+                  )}
+                >
+                  {resultVariant.label}
                 </div>
                 <h3 className="font-semibold text-foreground">{task.title}</h3>
               </div>
@@ -415,5 +526,60 @@ export function TaskDetailClient({
         </motion.div>
       )}
     </div>
+  );
+}
+
+function UsageSummaryCard({ usage }: { usage: TaskUsageSummary }) {
+  const tokens =
+    usage.totalTokens === null ? "unknown" : usage.totalTokens.toLocaleString();
+  const rows = [
+    {
+      label: "requests",
+      value: `${usage.requests} / ${usage.limits.maxRequests}`,
+      tone: usage.exhaustionReason === "requests" ? "text-danger" : "text-foreground",
+    },
+    {
+      label: "tokens",
+      value: `${tokens} / ${usage.limits.maxTokens.toLocaleString()}`,
+      tone:
+        usage.exhaustionReason === "tokens" ? "text-danger" : "text-foreground",
+    },
+  ];
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-sm">
+          <Gauge className="h-4 w-4 text-gensyn" />
+          Model usage
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {rows.map(({ label, value, tone }) => (
+          <div key={label} className="flex items-center justify-between gap-3">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-foreground-dim">
+              {label}
+            </span>
+            <span className={cn("font-mono text-xs", tone)}>{value}</span>
+          </div>
+        ))}
+        {usage.unknownUsageRequests > 0 && (
+          <p className="text-[11px] text-foreground-dim">
+            {usage.unknownUsageRequests} call
+            {usage.unknownUsageRequests === 1 ? "" : "s"} returned no token counters.
+          </p>
+        )}
+        {usage.failedRequests > 0 && (
+          <p className="text-[11px] text-foreground-dim">
+            {usage.failedRequests} call{usage.failedRequests === 1 ? "" : "s"} failed.
+          </p>
+        )}
+        {usage.exhausted && (
+          <p className="text-[11px] text-danger">
+            Budget exhausted ({usage.exhaustionReason}); no further model calls were made.
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }

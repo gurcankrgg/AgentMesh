@@ -142,6 +142,13 @@ test("executeReviewedPayment binds settlement to previewed values and checks ris
         txHash: "a".repeat(64),
         ledger: 1,
         feeCharged: "100",
+        auditArtifact: {
+          version: 1,
+          algorithm: "sha256",
+          encoding: "base64",
+          payload: "e30=",
+          digest: "b".repeat(64),
+        },
         auditKey: "audit.test",
         sourceAccount: config.sourcePublicKey,
         destinationAccount: request.destination,

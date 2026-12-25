@@ -13,6 +13,12 @@ import { AgentRunner } from "@/agents/shared/runner";
 import { AXLClient } from "@/lib/axl/client";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { selectAgentForSkill } from "@/lib/skills/dispatch";
+import { modelCallerFor } from "@/lib/llm/claude";
+import {
+  getTaskUsageCollector,
+  isUsageLimitValue,
+  readUsageLimits,
+} from "@/lib/llm/usage";
 import { analyzeToken, gatherContext } from "./skills";
 
 const AGENT_NAME = "research-alpha";
@@ -40,9 +46,16 @@ runner.skill("analyze_token", async (params, fromPeerId) => {
     payloadPreview: `Analyzing: ${params.prompt ?? params.token ?? "token opportunity"}`,
   });
 
+  const usage = getTaskUsageCollector(
+    taskId ?? "unknown",
+    isUsageLimitValue(params.usage_budget)
+      ? params.usage_budget
+      : readUsageLimits()
+  );
+
   let findings;
   try {
-    findings = await analyzeToken(params);
+    findings = await analyzeToken(params, modelCallerFor(usage));
   } catch (err) {
     /* Missing/unusable evidence: report the failure on the timeline and
        stop — never forward placeholder data to risk scoring. Rethrowing
@@ -76,7 +89,7 @@ runner.skill("analyze_token", async (params, fromPeerId) => {
     await forwardToRisk(taskId, findings, fromPeerId);
   }
 
-  return findings;
+  return { ...findings, usage: usage.summary() };
 });
 
 runner.skill("gather_context", async (params, fromPeerId) => {
@@ -158,6 +171,7 @@ async function forwardToRisk(
     await axl.sendA2A(riskAgent.axlPeerId, "score_risk", {
       task_id: taskId,
       findings,
+      usage_budget: getTaskUsageCollector(taskId).remainingLimits(),
     });
   } catch (err) {
     console.error("[research-alpha] forward to risk failed:", err);

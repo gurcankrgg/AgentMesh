@@ -24,14 +24,31 @@ type CreateTaskOptions = {
   canAccept?: () => boolean;
   launch: (task: Task) => void;
   bindPaymentIntent?: (input: TaskCreateInput) => PaymentIntentBinding | undefined;
+  /** Secret returned only to the submitter; needed to cancel the task. */
+  cancelTokenFor?: (taskId: string) => string;
 };
 
 // Visible ASCII without spaces, so repeated headers joined by ", " are rejected.
 const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,255}$/;
 
-/** Ignores JSON key order, unknown fields, and surrounding whitespace. */
-function fingerprint({ title, prompt, category }: TaskCreateInput): string {
-  return JSON.stringify([title.trim(), prompt.trim(), category]);
+/**
+ * Binds the Idempotency-Key to the task payload and the reviewed payment
+ * intent. Ignores JSON key order, unknown fields, and surrounding whitespace.
+ */
+function fingerprint({
+  title,
+  prompt,
+  category,
+  intentId,
+  intentDigest,
+}: TaskCreateInput): string {
+  return JSON.stringify([
+    title.trim(),
+    prompt.trim(),
+    category,
+    intentId ?? null,
+    intentDigest ?? null,
+  ]);
 }
 
 /**
@@ -44,6 +61,7 @@ export function createTaskHandler({
   canAccept,
   launch,
   bindPaymentIntent,
+  cancelTokenFor,
 }: CreateTaskOptions): RequestHandler {
   const reservations = new Map<string, Reservation>();
 
@@ -76,7 +94,10 @@ export function createTaskHandler({
         });
         return;
       }
-      res.status(200).json({ task: reservation.task });
+      res.status(200).json({
+        task: reservation.task,
+        cancelToken: cancelTokenFor?.(reservation.task.id),
+      });
       return;
     }
 
@@ -134,7 +155,7 @@ export function createTaskHandler({
     });
     if (key !== undefined) reservations.set(key, { task, fingerprint: payload });
 
-    res.status(201).json({ task });
+    res.status(201).json({ task, cancelToken: cancelTokenFor?.(id) });
     launch(task);
   };
 }

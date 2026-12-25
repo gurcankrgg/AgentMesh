@@ -54,6 +54,15 @@ export function appendEvent(event: CoordinationEvent): void {
   writeDB(db);
 }
 
+/** Applies one coordination event to the stored task. */
+export function updateTaskFromEvent(event: CoordinationEvent): void {
+  const db = readDB();
+  const record = db[event.taskId];
+  if (!record) return;
+  db[event.taskId] = applyEvent(record, event);
+  writeDB(db);
+}
+
 export function setExecution(taskId: string, execution: ExecutionResult): void {
   const db = readDB();
   const record = db[taskId];

@@ -37,7 +37,9 @@ const STATUS_VISUAL: Record<
 const EXECUTION_PLACEHOLDER: Partial<Record<Task["status"], string>> = {
   "execution-pending": "Awaiting the Stellar Testnet transaction receipt.",
   "execution-complete": "Task completed without a Stellar transaction.",
+  completed: "Read-only task — no Stellar settlement was requested.",
   failed: "Task ended without a confirmed Stellar transaction.",
+  cancelled: "Cancelled before anything was signed.",
 };
 
 export function ExecutionPanel({

@@ -229,6 +229,16 @@ export class TaskScheduler {
     }
   }
 
+  /** Drops a task that is still waiting. A running task is left alone. */
+  cancel(taskId: string): boolean {
+    const index = this.entries.findIndex((entry) => entry.taskId === taskId);
+    if (index === -1) return false;
+    const [entry] = this.entries.splice(index, 1);
+    this.queuedIds.delete(taskId);
+    entry.resolve(undefined);
+    return true;
+  }
+
   remove(taskId: string): void {
     this.entries = this.entries.filter((entry) => entry.taskId !== taskId);
     this.queuedIds.delete(taskId);

@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { Keypair } from "@stellar/stellar-sdk";
-import { createApp, type AppDependencies } from "./app";
+import { createBackendApp, type BackendOverrides } from "./index";
 import {
   PaymentIntentStore,
   type PaymentConfig,
@@ -81,6 +81,8 @@ type TaskResponse = {
   paymentIntent?: unknown;
 };
 
+const DEFAULT_RISK_FACTORS = ["test factor"];
+
 async function startHarness(options: HarnessOptions = {}) {
   let config = makeConfig();
   const riskDecision = options.riskDecision ?? "approved";
@@ -89,15 +91,20 @@ async function startHarness(options: HarnessOptions = {}) {
   const intentStore = new PaymentIntentStore(options.now, options.ttlMs);
   const agents = makeAgents();
 
-  const deps: AppDependencies = {
+  const deps: BackendOverrides = {
     discoverAgents: async () => agents,
-    analyzeToken: async () => ({ sentiment: "bullish", summary: "test" }),
+    analyzeToken: async () => ({
+      sentiment: "bullish",
+      summary: "test",
+      findings: ["test"],
+    }),
     scoreRisk: async (params) => {
       riskCalls.push(params);
       return {
         risk_score: riskDecision === "approved" ? 8 : 3,
         decision: riskDecision,
         rationale: "Test risk decision",
+        factors: DEFAULT_RISK_FACTORS,
       };
     },
     createExecutor: () => ({
@@ -124,11 +131,17 @@ async function startHarness(options: HarnessOptions = {}) {
     }),
     readPaymentConfig: () => config,
     intentStore,
+    readSettlementPause: () => ({
+      paused: false,
+      reason: "Test settlement pause disabled",
+      source: "default",
+      checkedAt: new Date().toISOString(),
+    }),
     hasLlmCredentials: () => true,
     logError: () => {},
   };
 
-  const app = createApp(deps);
+  const app = createBackendApp(deps).app;
   const server = app.listen(0);
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
@@ -151,10 +164,12 @@ async function startHarness(options: HarnessOptions = {}) {
   };
 }
 
-async function postJson(url: string, body: unknown) {
+async function postJson(url: string, body: unknown, key?: string) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (key !== undefined) headers["Idempotency-Key"] = key;
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
@@ -187,6 +202,13 @@ async function waitForTask(
   throw new Error(`Timed out waiting for task ${taskId}`);
 }
 
+async function listTasks(url: string) {
+  const res = await fetch(`${url}/tasks`);
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  return data.tasks as TaskResponse[];
+}
+
 test("execution requests require a reviewed preview and settle the previewed values", async () => {
   const harness = await startHarness();
   try {
@@ -214,6 +236,7 @@ test("execution requests require a reviewed preview and settle the previewed val
       intentDigest: preview.configDigest,
     });
     assert.equal(res.status, 201);
+    assert.equal(typeof data.cancelToken, "string");
     assert.deepEqual(data.task.paymentIntent, {
       id: preview.id,
       network: preview.network,
@@ -245,6 +268,99 @@ test("execution requests require a reviewed preview and settle the previewed val
   }
 });
 
+test("idempotent retry after a lost response returns the initial task and settles once", async () => {
+  const harness = await startHarness();
+  try {
+    const preview = await getPreview(harness.url);
+    const body = {
+      title: "Retry a confirmed payment",
+      prompt: "Confirm this reviewed payment more than once.",
+      category: "execution-request",
+      intentId: preview.id,
+      intentDigest: preview.configDigest,
+    };
+    const key = "lost-response-key";
+
+    const first = await postJson(`${harness.url}/tasks`, body, key);
+    assert.equal(first.res.status, 201);
+    assert.equal(typeof first.data.cancelToken, "string");
+
+    const retry = await postJson(`${harness.url}/tasks`, body, key);
+    assert.equal(retry.res.status, 200);
+    assert.equal(retry.data.task.id, first.data.task.id);
+    assert.equal(retry.data.cancelToken, first.data.cancelToken);
+    assert.equal(harness.settlements.length <= 1, true);
+
+    await waitForTask(
+      harness.url,
+      first.data.task.id,
+      (task) => task.status === "execution-complete"
+    );
+    assert.equal(harness.settlements.length, 1);
+    assert.equal(harness.riskCalls.length, 1);
+    assert.equal((await listTasks(harness.url)).length, 1);
+
+    const consumed = await postJson(`${harness.url}/tasks`, body, "new-key");
+    assert.equal(consumed.res.status, 409);
+    assert.equal(consumed.data.error, "payment_intent_consumed");
+    assert.equal(harness.settlements.length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("a changed preview under the same key neither launches nor consumes another payment", async () => {
+  const harness = await startHarness();
+  try {
+    const previewA = await getPreview(harness.url);
+    const previewB = await getPreview(harness.url);
+    const bodyA = {
+      title: "Reviewed payment A",
+      prompt: "Confirm the first reviewed payment.",
+      category: "execution-request",
+      intentId: previewA.id,
+      intentDigest: previewA.configDigest,
+    };
+    const key = "changed-preview-key";
+
+    const first = await postJson(`${harness.url}/tasks`, bodyA, key);
+    assert.equal(first.res.status, 201);
+
+    const changed = await postJson(
+      `${harness.url}/tasks`,
+      {
+        ...bodyA,
+        intentId: previewB.id,
+        intentDigest: previewB.configDigest,
+      },
+      key
+    );
+    assert.equal(changed.res.status, 409);
+    assert.equal(changed.data.code, "idempotency_conflict");
+
+    const replay = await postJson(`${harness.url}/tasks`, bodyA, key);
+    assert.equal(replay.res.status, 200);
+    assert.equal(replay.data.task.id, first.data.task.id);
+
+    // The second preview was never consumed by the conflicting request.
+    const cancel = await fetch(`${harness.url}/payment-intents/${previewB.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(cancel.status, 200);
+    assert.deepEqual(await cancel.json(), { cancelled: true });
+
+    await waitForTask(
+      harness.url,
+      first.data.task.id,
+      (task) => task.status === "execution-complete"
+    );
+    assert.equal(harness.settlements.length, 1);
+    assert.equal((await listTasks(harness.url)).length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
 test("dismissing a preview revokes it without creating a task or settlement", async () => {
   const harness = await startHarness();
   try {
@@ -265,10 +381,7 @@ test("dismissing a preview revokes it without creating a task or settlement", as
     });
     assert.equal(res.status, 404);
     assert.equal(harness.settlements.length, 0);
-
-    const tasksRes = await fetch(`${harness.url}/tasks`);
-    const tasks = await tasksRes.json();
-    assert.equal(tasks.tasks.length, 0);
+    assert.equal((await listTasks(harness.url)).length, 0);
   } finally {
     await harness.close();
   }
@@ -293,10 +406,7 @@ test("configuration drift rejects a stale preview before task creation", async (
     assert.equal(res.status, 409);
     assert.equal(data.error, "payment_intent_stale");
     assert.equal(harness.settlements.length, 0);
-
-    const tasksRes = await fetch(`${harness.url}/tasks`);
-    const tasks = await tasksRes.json();
-    assert.equal(tasks.tasks.length, 0);
+    assert.equal((await listTasks(harness.url)).length, 0);
   } finally {
     await harness.close();
   }
@@ -349,7 +459,7 @@ test("read-only categories stay simple and never call the executor", async () =>
         completed.events.some(
           (event) =>
             event.type === "task.completed" &&
-            event.payloadPreview?.includes("read-only category") === true
+            event.payloadPreview?.includes("Read-only task completed without settlement") === true
         )
       );
     }
@@ -389,7 +499,7 @@ test("risk rejection preserves the no-payment decision gate", async () => {
       completed.events.some(
         (event) =>
           event.type === "task.completed" &&
-          event.payloadPreview?.includes("risk policy rejected") === true
+          event.payloadPreview?.includes("Risk rejected") === true
       )
     );
   } finally {

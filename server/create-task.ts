@@ -91,6 +91,7 @@ export function createTaskHandler({
       status: "submitted",
       createdAt: now,
       updatedAt: now,
+      revision: 1,
       participants: [],
     };
     store.set(id, {

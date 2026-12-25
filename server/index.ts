@@ -1,12 +1,15 @@
 import { config } from "dotenv";
 import express from "express";
 import { nanoid } from "nanoid";
+import { SseHub } from "@/lib/events/sse-hub";
+import { sseData } from "@/lib/events/sse";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import { createTaskHandler, type TaskRecord } from "@/server/create-task";
 import type { CoordinationEvent, Task } from "@/lib/types";
+import { createReadinessHandler } from "./readiness-route";
 
 config({ path: ".env.local" });
 config();
@@ -22,7 +25,7 @@ app.use((_req, res, next) => {
 });
 
 const store = new Map<string, TaskRecord>();
-const sseClients = new Map<string, Set<(data: string) => void>>();
+const streams = new SseHub();
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   const full: CoordinationEvent = {
@@ -34,6 +37,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   if (record) {
     record.events.push(full);
     record.task.updatedAt = full.timestamp;
+    record.task.revision = record.events.length;
     updateStatus(record.task, full);
     if (full.type === "execution.confirmed" && full.data) {
       const data = full.data as Record<string, unknown>;
@@ -51,7 +55,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
       };
     }
   }
-  sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
+  streams.publish(full.taskId, sseData(full));
 }
 
 function updateStatus(task: Task, event: CoordinationEvent): void {
@@ -105,9 +109,17 @@ function updateStatus(task: Task, event: CoordinationEvent): void {
   }
 }
 
+// Liveness only: never add dependency checks here. Dependencies belong in /ready.
 app.get("/health", (_req, res) =>
-  res.json({ ok: true, network: "stellar-testnet", event: "Stellar Meridian 2026" })
+  res.json({
+    ok: true,
+    network: "stellar-testnet",
+    event: "Stellar Meridian 2026",
+    streams: streams.stats(),
+  })
 );
+
+app.get("/ready", createReadinessHandler());
 
 app.get("/tasks", (_req, res) => {
   const tasks = [...store.values()]
@@ -148,17 +160,8 @@ app.get("/stream/:taskId", (req, res) => {
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
-  for (const event of store.get(taskId)?.events ?? []) {
-    res.write(`data: ${JSON.stringify(event)}\n\n`);
-  }
-  const send = (data: string) => res.write(`data: ${data}\n\n`);
-  if (!sseClients.has(taskId)) sseClients.set(taskId, new Set());
-  sseClients.get(taskId)?.add(send);
-  const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
-  req.on("close", () => {
-    clearInterval(ping);
-    sseClients.get(taskId)?.delete(send);
-  });
+  const replay = (store.get(taskId)?.events ?? []).map(sseData);
+  streams.subscribe(taskId, res, replay);
 });
 
 async function runPipeline(taskId: string, task: Task): Promise<void> {

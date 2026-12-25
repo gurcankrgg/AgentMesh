@@ -7,6 +7,19 @@ versioning for repository releases while it remains experimental.
 
 ### Added
 
+- `GET /ready` and `pnpm stack:doctor`, which report provider, settlement,
+  Testnet, agent-discovery, and optional AXL readiness. `/health` remains a
+  dependency-free liveness check.
+- `GET /api/agents` reports a discovery status and per-account outcomes next to
+  `agents`, and can re-read one configured account with `?account=G...`.
+- The agent directory lists accounts that failed to load and can retry them
+  without affecting loaded agents.
+
+### Changed
+
+- The agent directory shows demo identities only when no accounts are
+  configured, and labels them. It previously showed them for any failure.
+- Each registry account lookup is limited to five seconds.
 - Open tabs notify each other when a task is created or changes, using only the
   task ID and a new `revision` field. Polling remains the fallback.
 

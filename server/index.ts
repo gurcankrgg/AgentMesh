@@ -1,19 +1,17 @@
 import { config } from "dotenv";
 import express from "express";
-import { nanoid } from "nanoid";
 import { pathToFileURL } from "node:url";
+import { installShutdownSignals, ShutdownCoordinator } from "./shutdown";
+import { nanoid } from "nanoid";
+import { SseHub } from "@/lib/events/sse-hub";
+import { sseData } from "@/lib/events/sse";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
-import { installShutdownSignals, ShutdownCoordinator } from "./shutdown";
-import type {
-  CoordinationEvent,
-  ExecutionResult,
-  Task,
-  TaskCreateInput,
-} from "@/lib/types";
-import { TaskCreateInputSchema } from "@/lib/types";
+import { createTaskHandler, type TaskRecord } from "@/server/create-task";
+import type { CoordinationEvent, Task } from "@/lib/types";
+import { createReadinessHandler } from "./readiness-route";
 
 config({ path: ".env.local" });
 config();
@@ -24,23 +22,23 @@ const app = express();
 app.use(express.json());
 app.use((_req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Content-Type");
+  res.header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key");
   next();
 });
 
-type TaskRecord = {
-  task: Task;
-  events: CoordinationEvent[];
-  execution: ExecutionResult | null;
-  submissionState: "not_started" | "submission_started" | "confirmed";
+type ManagedRecord = TaskRecord & {
+  submissionState?: "not_started" | "submission_started" | "confirmed";
   submissionTxHash?: string;
 };
-
-const store = new Map<string, TaskRecord>();
-type SseClient = { send: (data: string) => void; close: () => void };
-const sseClients = new Map<string, Set<SseClient>>();
+const store = new Map<string, ManagedRecord>();
 const activePipelines = new Set<Promise<void>>();
+const openStreams = new Set<express.Response>();
 let shuttingDown = false;
+function closeStreams(): void {
+  for (const response of openStreams) response.end();
+  openStreams.clear();
+}
+const streams = new SseHub();
 
 function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   const full: CoordinationEvent = {
@@ -52,6 +50,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   if (record) {
     record.events.push(full);
     record.task.updatedAt = full.timestamp;
+    record.task.revision = record.events.length;
     updateStatus(record.task, full);
     if (full.type === "execution.confirmed" && full.data) {
       const data = full.data as Record<string, unknown>;
@@ -61,6 +60,11 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
         txHash: data.txHash as string | undefined,
         ledger: data.ledger as number | undefined,
         feeCharged: data.feeCharged as string | undefined,
+        auditKey: data.auditKey as string | undefined,
+        sourceAccount: data.sourceAccount as string | undefined,
+        destinationAccount: data.destinationAccount as string | undefined,
+        amountXlm: data.amountXlm as string | undefined,
+        participants: data.participants as string[] | undefined,
         status: "succeeded",
         logs: (data.logs as string[]) ?? [],
         chain: "stellar-testnet",
@@ -69,7 +73,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
       };
     }
   }
-  sseClients.get(full.taskId)?.forEach((client) => client.send(JSON.stringify(full)));
+  streams.publish(full.taskId, sseData(full));
 }
 
 function updateStatus(task: Task, event: CoordinationEvent): void {
@@ -123,9 +127,17 @@ function updateStatus(task: Task, event: CoordinationEvent): void {
   }
 }
 
+// Liveness only: never add dependency checks here. Dependencies belong in /ready.
 app.get("/health", (_req, res) =>
-  res.json({ ok: true, network: "stellar-testnet", event: "Stellar Meridian 2026" })
+  res.json({
+    ok: true,
+    network: "stellar-testnet",
+    event: "Stellar Meridian 2026",
+    streams: streams.stats(),
+  })
 );
+
+app.get("/ready", createReadinessHandler());
 
 app.get("/tasks", (_req, res) => {
   const tasks = [...store.values()]
@@ -140,81 +152,40 @@ app.get("/tasks/:id", (req, res) => {
   return res.json(record);
 });
 
-app.post("/tasks", (req, res) => {
-  if (shuttingDown) {
-    return res.status(503).json({ error: "server_shutting_down" });
-  }
-  const parsed = TaskCreateInputSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
-  }
-
-  if (!process.env.GROQ_API_KEY?.trim() && !process.env.ANTHROPIC_API_KEY?.trim()) {
-    return res.status(503).json({
-      error: "Set GROQ_API_KEY or ANTHROPIC_API_KEY on the AgentMesh backend and restart it.",
-    });
-  }
-
-  const input: TaskCreateInput = parsed.data;
-  const id = nanoid(8);
-  const now = new Date().toISOString();
-  const task: Task = {
-    id,
-    title: input.title,
-    prompt: input.prompt,
-    category: input.category,
-    status: "submitted",
-    createdAt: now,
-    updatedAt: now,
-    participants: [],
-  };
-  store.set(id, {
-    task,
-    events: [
-      {
-        id: `${id}-init`,
-        taskId: id,
-        type: "task.submitted",
-        timestamp: now,
-        layer: "system",
-        payloadPreview: `New ${input.category} task accepted`,
-      },
-    ],
-    execution: null,
-    submissionState: "not_started",
-  });
-  res.status(201).json({ task });
-  startPipeline(id, task);
-});
+app.post(
+  "/tasks",
+  (_req, res, next) => {
+    if (shuttingDown) {
+      res.status(503).json({ error: "shutting_down" });
+      return;
+    }
+    next();
+  },
+  createTaskHandler({
+    store,
+    isConfigured: () =>
+      Boolean(process.env.GROQ_API_KEY?.trim() || process.env.ANTHROPIC_API_KEY?.trim()),
+    launch: (task) => {
+      const record = store.get(task.id);
+      if (record) record.submissionState = "not_started";
+      startPipeline(task.id, task);
+    },
+  })
+);
 
 app.get("/stream/:taskId", (req, res) => {
+  if (shuttingDown) {
+    res.status(503).end();
+    return;
+  }
   const { taskId } = req.params;
   res.setHeader("Content-Type", "text/event-stream");
   res.setHeader("Cache-Control", "no-cache");
   res.setHeader("Connection", "keep-alive");
-  for (const event of store.get(taskId)?.events ?? []) {
-    res.write(`data: ${JSON.stringify(event)}\n\n`);
-  }
-  const send = (data: string) => {
-    if (!res.writableEnded) res.write(`data: ${data}\n\n`);
-  };
-  if (!sseClients.has(taskId)) sseClients.set(taskId, new Set());
-  const ping = setInterval(() => res.write(": ping\n\n"), 15_000);
-  let closed = false;
-  const client: SseClient = {
-    send,
-    close: () => {
-      if (closed) return;
-      closed = true;
-      clearInterval(ping);
-      sseClients.get(taskId)?.delete(client);
-      if (!res.writableEnded) res.end();
-    },
-  };
-  sseClients.get(taskId)?.add(client);
-  req.on("close", () => {
-    client.close();
-  });
+  const replay = (store.get(taskId)?.events ?? []).map(sseData);
+  openStreams.add(res);
+  res.once("close", () => openStreams.delete(res));
+  streams.subscribe(taskId, res, replay);
 });
 
 function startPipeline(taskId: string, task: Task): void {
@@ -233,13 +204,6 @@ function startPipeline(taskId: string, task: Task): void {
     () => activePipelines.delete(pipeline),
     () => activePipelines.delete(pipeline)
   );
-}
-
-function closeStreams(): void {
-  for (const clients of sseClients.values()) {
-    for (const client of [...clients]) client.close();
-  }
-  sseClients.clear();
 }
 
 async function runPipeline(taskId: string, task: Task): Promise<void> {
@@ -386,6 +350,11 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
         txHash: result.txHash,
         ledger: result.ledger,
         feeCharged: result.feeCharged,
+        auditKey: result.auditKey,
+        sourceAccount: result.sourceAccount,
+        destinationAccount: result.destinationAccount,
+        amountXlm: result.amountXlm,
+        participants: [researcher.name, evaluator.name, executor.name],
         logs: [
           `payment ${result.amountXlm} XLM`,
           `audit key ${result.auditKey}`,

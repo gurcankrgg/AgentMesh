@@ -31,7 +31,7 @@ Built for **Stellar Meridian 2026**. Stellar provides the agent registry, native
 | Stellar settlement | Public successful transaction with one payment and three audit entries | Testnet and one-stroop smoke value only |
 | Agent discovery | Horizon account data resolves configured roles and capabilities | The configured account list is still a trust root |
 | AXL transport | Local four-node encrypted mesh demo | Optional; hosted dashboard uses the direct pipeline fallback |
-| Persistence | Transaction receipt persists on Stellar | Task timeline is in memory and clears on restart |
+| Persistence | Transaction receipt persists on Stellar | Private task timeline and browser sessions are in memory and clear on restart |
 | Maintenance | Typecheck, lint, unit test, production build, dependency audit, and Go tests in CI | Single-maintainer project with no production adoption claim |
 
 ## From task to transaction
@@ -340,6 +340,23 @@ so a hand-edited file cannot inject markup or leak a secret back into the page.
 | `BACKEND_URL` | Express base URL used by Next.js, defaulting to `http://localhost:4000` |
 
 See [.env.example](./.env.example) for the full environment template. Settlement is configured for Stellar Testnet.
+
+### Task privacy and browser access
+
+Tasks are private to the browser session that created them. The backend issues
+a random, `HttpOnly`, `SameSite=Lax` cookie with a 30-day lifetime; Next.js
+forwards it to Express for task lists, details, receipts, and event streams.
+The session credential is never placed in a URL or streamed event. Requests
+without the owning session see an empty list or a `404` for task-specific
+resources.
+
+Use **Forget this browser** on the Tasks page to revoke that browser's access
+immediately. Deleting the cookie also removes access from that browser, but
+does not revoke a copied credential; use the revoke action for that. Sessions
+and task timelines are held in backend memory, so a backend restart invalidates
+all sessions and clears the timeline. Records created before ownership was
+introduced (or otherwise lacking an owner) are treated as private and are not
+returned to any browser.
 
 ## Deployment smoke check
 

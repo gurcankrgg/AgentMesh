@@ -152,3 +152,61 @@ test("event stream propagates client disconnect to the upstream", async () => {
     new Promise((_, reject) => setTimeout(() => reject(new Error("upstream was not cancelled")), 500)),
   ]);
 });
+
+test("JSON proxy forwards only the AgentMesh session cookie", async () => {
+  const { baseUrl } = await fixture((request, response) => {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ cookie: request.headers.cookie ?? null }));
+  });
+  const session = "A".repeat(43);
+  const withSession = await proxyJson(
+    baseUrl,
+    "/tasks",
+    new Request("http://app.test/api/tasks", {
+      headers: { Cookie: `agentmesh_session=${session}; theme=dark; tracking=abc` },
+    })
+  );
+  assert.deepEqual(await withSession.json(), { cookie: `agentmesh_session=${session}` });
+
+  const unrelatedOnly = await proxyJson(
+    baseUrl,
+    "/tasks",
+    new Request("http://app.test/api/tasks", {
+      headers: { Cookie: "theme=dark; tracking=abc" },
+    })
+  );
+  assert.deepEqual(await unrelatedOnly.json(), { cookie: null });
+});
+
+test("event stream proxy forwards only the AgentMesh session cookie", async () => {
+  const { baseUrl } = await fixture((request, response) => {
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(`data: ${request.headers.cookie ?? "none"}\n\n`);
+  });
+  const session = "B".repeat(43);
+  const response = await proxyEventStream(
+    baseUrl,
+    "/stream/task",
+    new Request("http://app.test/api/stream/task", {
+      headers: { Cookie: `agentmesh_session=${session}; theme=dark` },
+    })
+  );
+  assert.equal(await response.text(), `data: agentmesh_session=${session}\n\n`);
+});
+
+test("JSON proxy returns the upstream session cookie", async () => {
+  const { baseUrl } = await fixture((_request, response) => {
+    response.writeHead(201, {
+      "Content-Type": "application/json",
+      "Set-Cookie": "agentmesh_session=next; Path=/; HttpOnly; SameSite=Lax",
+    });
+    response.end(JSON.stringify({ task: { id: "task-1" } }));
+  });
+  const response = await proxyJson(baseUrl, "/tasks", new Request("http://app.test/api/tasks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  }));
+  assert.equal(response.status, 201);
+  assert.match(response.headers.get("set-cookie") ?? "", /agentmesh_session=next/);
+});

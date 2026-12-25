@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { BACKEND_URL } from "@/lib/backend";
+import { sessionCookieHeader } from "@/lib/backend-proxy";
 import { HorizonReceiptSource, verifySettlement, type RecordedSettlement } from "@/lib/stellar/verify";
 import { configuredExecutorAccount } from "@/lib/stellar/config";
 import type { ExecutionResult, Task } from "@/lib/types";
@@ -12,7 +13,7 @@ type TaskRecord = {
 };
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
@@ -22,7 +23,11 @@ export async function GET(
   }
   let record: TaskRecord;
   try {
-    const response = await fetch(`${BACKEND_URL}/tasks/${id}`, { cache: "no-store" });
+    const cookie = sessionCookieHeader(request);
+    const response = await fetch(`${BACKEND_URL}/tasks/${id}`, {
+      cache: "no-store",
+      headers: cookie ? { Cookie: cookie } : undefined,
+    });
     if (response.status === 404) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }

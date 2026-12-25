@@ -34,11 +34,23 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Chromium for browser tests
+        run: pnpm exec playwright install --with-deps chromium
+
       - name: Run application quality gates
         run: pnpm check
 
       - name: Audit production dependencies
         run: pnpm audit --prod
+
+      - name: Upload browser failure trace
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failure-trace
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
   axl:
     name: AXL transport

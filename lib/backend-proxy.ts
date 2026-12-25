@@ -1,5 +1,20 @@
 const JSON_DEADLINE_MS = 15_000;
 const STREAM_CONNECT_DEADLINE_MS = 10_000;
+const SESSION_COOKIE = "agentmesh_session";
+
+/**
+ * Only the AgentMesh session cookie crosses the proxy boundary. Other browser
+ * cookies stay on the Next.js origin.
+ */
+export function sessionCookieHeader(request: Request): string | undefined {
+  const pair = request.headers
+    .get("cookie")
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${SESSION_COOKIE}=`));
+  const value = pair?.slice(SESSION_COOKIE.length + 1);
+  return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? `${SESSION_COOKIE}=${value}` : undefined;
+}
 
 type LinkedSignal = {
   signal: AbortSignal;
@@ -92,6 +107,11 @@ async function normalizeJsonResponse(
   const headers = new Headers();
   const retryAfter = upstream.headers.get("retry-after");
   if (retryAfter) headers.set("Retry-After", retryAfter);
+  const setCookies = upstream.headers.getSetCookie?.() ?? [];
+  const single = upstream.headers.get("set-cookie");
+  for (const cookie of setCookies.length > 0 ? setCookies : single ? [single] : []) {
+    headers.append("set-cookie", cookie);
+  }
   return json(data, upstream.status, headers);
 }
 
@@ -104,8 +124,12 @@ export async function proxyJson(
 ): Promise<Response> {
   const linked = linkRequestSignal(request, deadlineMs);
   try {
+    const headers = new Headers(init.headers);
+    const cookie = sessionCookieHeader(request);
+    if (cookie) headers.set("Cookie", cookie);
     const upstream = await fetch(`${baseUrl}${path}`, {
       ...init,
+      headers,
       cache: "no-store",
       signal: linked.signal,
     });
@@ -128,9 +152,11 @@ export async function proxyEventStream(
   const linked = linkRequestSignal(request, connectDeadlineMs);
   let upstream: Response;
   try {
+    const cookie = sessionCookieHeader(request);
     upstream = await fetch(`${baseUrl}${path}`, {
       headers: {
         Accept: "text/event-stream",
+        ...(cookie ? { Cookie: cookie } : {}),
         ...(request.headers.get("last-event-id")
           ? { "Last-Event-ID": request.headers.get("last-event-id")! }
           : {}),

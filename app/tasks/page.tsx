@@ -106,7 +106,29 @@ function TaskHistory() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [revoking, setRevoking] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+
+  async function revokeHistory() {
+    if (!window.confirm("Forget access to this browser's task history? This cannot be undone.")) {
+      return;
+    }
+    setRevoking(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/session/revoke", { method: "POST" });
+      if (!response.ok) throw new Error("Could not revoke this browser's task access.");
+      setTasks([]);
+      setNextCursor(null);
+      setHasMore(false);
+      setTotal(0);
+      setSelected([]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not revoke task access.");
+    } finally {
+      setRevoking(false);
+    }
+  }
   /* The list is loading until the first page for the active filters arrives. */
   const loading = loadedKey !== filterKey;
 
@@ -231,12 +253,25 @@ function TaskHistory() {
               : "Agent coordination runs on the AXL mesh. Select two tasks to compare decisions and receipts."}
           </p>
         </div>
-        <Button asChild size="sm">
-          <Link href="/dashboard">
-            <Plus className="h-4 w-4 mr-1.5" />
-            New task
-          </Link>
-        </Button>
+        <div className="flex items-center gap-2">
+          {tasks.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={revokeHistory}
+              disabled={revoking}
+            >
+              {revoking ? "Forgetting…" : "Forget this browser"}
+            </Button>
+          )}
+          <Button asChild size="sm">
+            <Link href="/dashboard">
+              <Plus className="h-4 w-4 mr-1.5" />
+              New task
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border/60 bg-surface/40 px-3 py-2.5">

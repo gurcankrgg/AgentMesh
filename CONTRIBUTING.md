@@ -45,6 +45,13 @@ pnpm check
 pnpm audit --prod
 ```
 
+`pnpm check` runs the deterministic Express lifecycle tests and, after the
+production build, the Chromium browser journey against a local fixture backend.
+For a standalone browser run, install Chromium with
+`pnpm exec playwright install chromium`, then run `pnpm build && pnpm test:e2e`.
+Neither suite needs provider credentials, external network traffic, signing
+keys, or real payments.
+
 When changing `axl/source`, also follow its local instructions and run:
 
 ```bash

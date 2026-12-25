@@ -137,19 +137,19 @@ export function decodeRequestEnvelope(input: unknown): EnvelopeDecodeResult {
   }
   const obj = input as Record<string, unknown>;
 
-  // Nested SendMessage envelope takes precedence when method is SendMessage.
+  // Nested SendMessage envelope: never fall through to the direct decoder.
   if (obj.method === "SendMessage") {
     return decodeNestedEnvelope(obj);
   }
 
-  // If it looks like a SendMessage envelope without method but with params.message.parts[0].text
+  // A SendMessage-shaped envelope without an explicit method is still nested.
   const maybeParts = (obj.params as Record<string, unknown> | undefined)?.message;
   const hasNestedShape =
     typeof (maybeParts as Record<string, unknown> | undefined)?.parts !== "undefined" &&
-    Array.isArray((maybeParts as { parts?: unknown })?.parts);
-  if (hasNestedShape && (maybeParts as { parts: { text?: string }[] }).parts?.[0]?.text) {
-    const nested = decodeNestedEnvelope({ ...obj, method: "SendMessage" });
-    if (nested.ok) return nested;
+    Array.isArray((maybeParts as { parts?: unknown })?.parts) &&
+    Boolean((maybeParts as { parts?: { text?: string }[] })?.parts?.[0]?.text);
+  if (hasNestedShape) {
+    return decodeNestedEnvelope({ ...obj, method: "SendMessage" });
   }
 
   return decodeDirectEnvelope(obj);

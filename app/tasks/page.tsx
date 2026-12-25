@@ -78,6 +78,9 @@ export default function TasksPage() {
                   </div>
                   <div className="flex items-center gap-3 shrink-0">
                     <StatusBadge status={task.status} />
+                    {task.runState && task.runState !== task.status && (
+                      <Badge variant="outline" className="text-xs capitalize">{task.runState}</Badge>
+                    )}
                     <span className="text-xs text-foreground-dim">{relativeTime(task.createdAt)}</span>
                     <ArrowRight className="h-4 w-4 text-foreground-dim opacity-0 group-hover:opacity-100 transition-opacity" />
                   </div>

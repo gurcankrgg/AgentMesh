@@ -117,8 +117,7 @@ export class AgentRunner {
 
     const decoded: EnvelopeDecodeResult = decodeRequestEnvelope(parsed);
     if (!decoded.ok) {
-      const id =
-        (parsed as Record<string, unknown> | null)?.id ?? null;
+      const id = extractRequestId(parsed);
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
@@ -180,6 +179,31 @@ export class AgentRunner {
       );
     }
   }
+}
+
+function extractRequestId(parsed: unknown): string | number | null {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  const outerId = obj.id;
+  if (outerId === null || typeof outerId === "string" || typeof outerId === "number") {
+    if (outerId !== undefined) return outerId as string | number | null;
+  }
+  // Try to recover an inner request id from a nested SendMessage payload.
+  const maybeParts = (obj.params as Record<string, unknown> | undefined)?.message;
+  const text = (maybeParts as { parts?: { text?: string }[] } | undefined)?.parts?.[0]?.text;
+  if (typeof text === "string") {
+    try {
+      const inner = JSON.parse(text);
+      const innerId = (inner as Record<string, unknown>)?.request;
+      const reqId = (innerId as Record<string, unknown> | undefined)?.id;
+      if (reqId === null || typeof reqId === "string" || typeof reqId === "number") {
+        return (reqId ?? null) as string | number | null;
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
 }
 
 function readBody(req: IncomingMessage, limit: number): Promise<string> {

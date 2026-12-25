@@ -34,6 +34,18 @@ export type SchedulerLimits = {
   waiting?: number;
   capacity?: number;
   limit?: number;
+  maxActiveTasks?: number;
+  maxQueuedTasks?: number;
+  maxWaitingTasks?: number;
+  maxQueueSize?: number;
+  maxQueueLength?: number;
+  queueCapacity?: number;
+  maxConcurrentTasks?: number;
+  concurrencyLimitTasks?: number;
+  maxPendingTasks?: number;
+  activeConcurrency?: number;
+  maxRunning?: number;
+  runningLimit?: number;
 };
 
 type QueueEntry = {
@@ -63,31 +75,53 @@ export class TaskScheduler {
     }
     this.activeLimit = Math.max(
       1,
-      opts.maxActive ??
-        opts.maxConcurrent ??
-        opts.maxConcurrency ??
-        opts.concurrencyLimit ??
-        opts.concurrency ??
-        opts.activeLimit ??
-        opts.active ??
-        opts.capacity ??
-        opts.limit ??
-        2
+      firstDefined([
+        opts.maxActive,
+        opts.maxActiveTasks,
+        opts.maxConcurrent,
+        opts.maxConcurrentTasks,
+        opts.maxConcurrency,
+        opts.concurrencyLimit,
+        opts.concurrencyLimitTasks,
+        opts.concurrency,
+        opts.activeLimit,
+        opts.activeConcurrency,
+        opts.maxRunning,
+        opts.runningLimit,
+        opts.capacity,
+        opts.limit,
+      ]) ?? 2
     );
     this.waitingLimit = Math.max(
       0,
-      opts.maxWaiting ??
-        opts.maxQueue ??
-        opts.maxQueued ??
-        opts.queueSize ??
-        opts.maxPending ??
-        opts.pendingLimit ??
-        opts.queueLimit ??
-        opts.queuedLimit ??
-        opts.waitingLimit ??
-        opts.waiting ??
-        2
+      firstDefined([
+        opts.maxWaiting,
+        opts.maxWaitingTasks,
+        opts.maxQueue,
+        opts.maxQueued,
+        opts.maxQueuedTasks,
+        opts.queueSize,
+        opts.maxQueueSize,
+        opts.maxQueueLength,
+        opts.queueCapacity,
+        opts.maxPending,
+        opts.maxPendingTasks,
+        opts.pendingLimit,
+        opts.queueLimit,
+        opts.queuedLimit,
+        opts.waitingLimit,
+        opts.waiting,
+        opts.active,
+      ]) ?? 2
     );
+  }
+
+  get maxActive(): number {
+    return this.activeLimit;
+  }
+
+  get maxWaiting(): number {
+    return this.waitingLimit;
   }
 
   get active(): number {
@@ -107,7 +141,7 @@ export class TaskScheduler {
   }
 
   get queue(): QueueEntry[] {
-    return this.entries;
+    return [...this.entries];
   }
 
   get size(): number {
@@ -166,13 +200,20 @@ export class TaskScheduler {
   trySchedule(
     taskId: string,
     task: () => Promise<unknown>
-  ): { accepted: true; queued: boolean; position: number; promise: Promise<unknown> } | { accepted: false; retryable: true; error: string } {
+  ):
+    | { accepted: true; queued: boolean; position: number; promise: Promise<unknown> }
+    | { accepted: false; retryable: true; error: string } {
     if (this.isFull()) {
       return { accepted: false, retryable: true, error: "queue_full" };
     }
     const queued = this.activeCount >= this.activeLimit;
     const promise = this.schedule(taskId, task);
-    return { accepted: true, queued, position: queued ? this.entries.length : 0, promise };
+    return {
+      accepted: true,
+      queued,
+      position: queued ? this.entries.length : 0,
+      promise,
+    };
   }
 
   tryEnqueue = this.trySchedule.bind(this);
@@ -180,6 +221,19 @@ export class TaskScheduler {
   tryAdmit = this.trySchedule.bind(this);
   tryAdd = this.trySchedule.bind(this);
   offer = this.trySchedule.bind(this);
+
+  release(taskId?: string): void {
+    if (taskId) {
+      this.runningIds.delete(taskId);
+      this.queuedIds.delete(taskId);
+    }
+  }
+
+  remove(taskId: string): void {
+    this.entries = this.entries.filter((entry) => entry.taskId !== taskId);
+    this.queuedIds.delete(taskId);
+    this.runningIds.delete(taskId);
+  }
 
   private async start(taskId: string, task: () => Promise<unknown>): Promise<unknown> {
     this.activeCount += 1;
@@ -221,7 +275,13 @@ export class TaskScheduler {
   }
 }
 
-// Common aliases / factories
+function firstDefined(values: (number | undefined)[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+
 export type Scheduler = TaskScheduler;
 export type SchedulerOptions = SchedulerLimits;
 export function createScheduler(options?: number | SchedulerLimits, waiting?: number): TaskScheduler {

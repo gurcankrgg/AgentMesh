@@ -1,19 +1,13 @@
-import { NextResponse } from "next/server";
 import { BACKEND_URL } from "@/lib/backend";
+import { proxyJson } from "@/lib/backend-proxy";
 
-export async function POST(
-  _request: Request,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
-  try {
-    const upstream = await fetch(`${BACKEND_URL}/tasks/${encodeURIComponent(id)}/cancel`, {
-      method: "POST",
-      cache: "no-store",
-    });
-    return NextResponse.json(await upstream.json(), { status: upstream.status });
-  } catch (error) {
-    console.error("[cancel] Could not reach backend", error);
-    return NextResponse.json({ error: "The AgentMesh backend is unavailable." }, { status: 503 });
-  }
+  const headers = new Headers();
+  const token = request.headers.get("X-Cancel-Token");
+  if (token !== null) headers.set("X-Cancel-Token", token);
+  return proxyJson(BACKEND_URL, `/tasks/${encodeURIComponent(id)}/cancel`, request, {
+    method: "POST",
+    headers,
+  });
 }

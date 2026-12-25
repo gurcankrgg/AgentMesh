@@ -1,3 +1,4 @@
+import { receiptFromEvent } from "@/lib/execution-receipt";
 /**
  * The one place that turns coordination events into task state. The backend,
  * the file store and the detail page all use it, so a refresh shows the same
@@ -30,6 +31,7 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
   }
 
   const task: Task = { ...snapshot.task, updatedAt: event.timestamp };
+  if (task.revision !== undefined) task.revision += 1;
   let execution = snapshot.execution;
   const data: Record<string, unknown> = event.data ?? {};
   // Once a task has ended, late progress no longer changes it. Receipts still do.
@@ -64,11 +66,17 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
         task.executionTxHash = txHash;
         task.executionLedger = num(data.ledger);
         execution = {
+          ...receiptFromEvent(event),
           taskId: task.id,
           operationId: text(data.operationId) ?? "stellar-payment",
           txHash,
           ledger: num(data.ledger),
           feeCharged: text(data.feeCharged),
+          auditKey: text(data.auditKey),
+          sourceAccount: text(data.sourceAccount),
+          destinationAccount: text(data.destinationAccount),
+          amountXlm: text(data.amountXlm),
+          participants: Array.isArray(data.participants) ? data.participants.map(String) : undefined,
           status: "succeeded",
           logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
           chain: "stellar-testnet",

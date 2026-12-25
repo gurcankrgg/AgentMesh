@@ -19,10 +19,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { CoordinationTimeline } from "@/components/coordination-timeline";
 import { ExecutionPanel } from "@/components/execution-panel";
+import { ReportExportButton } from "@/components/report-export-button";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
+import { applyEvent } from "@/lib/tasks/projection";
 import { AGENT_MESH } from "@/lib/constants";
-import { projectTask } from "@/lib/tasks/projection";
 import type {
   CoordinationEvent,
   ExecutionResult,
@@ -92,20 +93,24 @@ export function TaskDetailClient({
   task: initialTask,
   events: initialEvents,
   execution: initialExecution,
+  onRevision,
 }: {
   task: Task;
   events: CoordinationEvent[];
   execution: ExecutionResult | null;
+  onRevision: (revision: number | undefined) => void;
 }) {
-  const [streamed, setStreamed] = useState<CoordinationEvent[]>([]);
+  const [live, setLive] = useState({ task: initialTask, events: initialEvents, execution: initialExecution });
   const [topology, setTopology] = useState<TopologySnapshot | null>(null);
-  // The latest polled snapshot plus whatever the stream has that it does not yet.
-  const { task, events, execution } = projectTask(
-    { task: initialTask, events: initialEvents, execution: initialExecution },
-    streamed
-  );
+  // Polling takes over when its event history catches up to the stream.
+  const snapshot = live.events.length > initialEvents.length
+    ? live
+    : { task: initialTask, events: initialEvents, execution: initialExecution };
+  const { task, events, execution } = snapshot;
   const progressMessage = getProgressMessage(task, events);
   const isRunning = progressMessage !== null;
+
+  useEffect(() => onRevision(task.revision), [onRevision, task.revision]);
 
   /* SSE subscription for real-time coordination events */
   useEffect(() => {
@@ -116,9 +121,7 @@ export function TaskDetailClient({
     es.onmessage = (e) => {
       try {
         const event: CoordinationEvent = JSON.parse(e.data);
-        setStreamed((previous) =>
-          previous.some((seen) => seen.id === event.id) ? previous : [...previous, event]
-        );
+        setLive((previous) => applyEvent(previous, event));
       } catch {
         /* ignore malformed messages */
       }
@@ -165,6 +168,12 @@ export function TaskDetailClient({
         <Separator orientation="vertical" className="h-4" />
         <span className="font-mono text-xs text-foreground-dim">{task.id}</span>
         <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+        <span className="flex flex-wrap items-center gap-2">
+          <ReportExportButton task={task} events={events} execution={execution} />
+          <Button asChild variant="ghost" size="sm">
+            <Link href="/reports/view">Open report viewer</Link>
+          </Button>
+        </span>
         <span className="ml-auto font-mono text-xs text-foreground-dim">
           {relativeTime(task.createdAt)}
         </span>
@@ -312,6 +321,13 @@ export function TaskDetailClient({
                 <h3 className="font-semibold text-foreground">{task.title}</h3>
               </div>
             </div>
+
+            {task.archivedAt && (
+              <p className="mb-6 text-sm text-foreground-muted">
+                History archived on {new Date(task.archivedAt).toLocaleString()} —
+                verbose event payloads pruned, audit receipt retained.
+              </p>
+            )}
 
             {task.finalSummary && (
               <p className="mb-6 text-sm leading-relaxed text-foreground-muted max-w-2xl">

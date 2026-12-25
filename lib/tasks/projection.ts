@@ -30,6 +30,7 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
   }
 
   const task: Task = { ...snapshot.task, updatedAt: event.timestamp };
+  if (task.revision !== undefined) task.revision += 1;
   let execution = snapshot.execution;
   const data: Record<string, unknown> = event.data ?? {};
   // Once a task has ended, late progress no longer changes it. Receipts still do.
@@ -69,6 +70,11 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
           txHash,
           ledger: num(data.ledger),
           feeCharged: text(data.feeCharged),
+          auditKey: text(data.auditKey),
+          sourceAccount: text(data.sourceAccount),
+          destinationAccount: text(data.destinationAccount),
+          amountXlm: text(data.amountXlm),
+          participants: Array.isArray(data.participants) ? data.participants.map(String) : undefined,
           status: "succeeded",
           logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
           chain: "stellar-testnet",

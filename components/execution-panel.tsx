@@ -39,6 +39,7 @@ const EXECUTION_PLACEHOLDER: Partial<Record<Task["status"], string>> = {
   "execution-complete": "Task completed without a Stellar transaction.",
   completed: "Read-only task — no Stellar settlement was requested.",
   failed: "Task ended without a confirmed Stellar transaction.",
+  cancelled: "Cancelled before anything was signed.",
 };
 
 export function ExecutionPanel({

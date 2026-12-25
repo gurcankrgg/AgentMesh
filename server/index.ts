@@ -19,6 +19,7 @@ import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import { createTaskHandler, type TaskRecord } from "@/server/create-task";
 import type { CoordinationEvent, Task } from "@/lib/types";
 import { createReadinessHandler } from "./readiness-route";
+import { createCancelHandler, createCancellations } from "./cancel";
 import { describeRiskOutcome, settleIfApproved } from "@/lib/risk/policy";
 import {
   InvalidTaskCursorError,
@@ -37,7 +38,7 @@ const app = express();
 app.use(express.json());
 app.use((_req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, Last-Event-ID");
+  res.header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, Last-Event-ID, X-Cancel-Token");
   next();
 });
 
@@ -50,6 +51,7 @@ const scheduler = new TaskScheduler({
   maxActive: Number(process.env.MAX_ACTIVE_TASKS ?? 2),
   maxWaiting: Number(process.env.MAX_WAITING_TASKS ?? 2),
 });
+const cancellations = createCancellations();
 const activePipelines = new Set<Promise<void>>();
 const openStreams = new Set<express.Response>();
 let shuttingDown = false;
@@ -148,6 +150,25 @@ app.post(
       if (record) record.submissionState = "not_started";
       startPipeline(task.id, task);
     },
+    cancelTokenFor: (taskId) => cancellations.tokenFor(taskId),
+  })
+);
+
+app.post(
+  "/tasks/:id/cancel",
+  createCancelHandler({
+    store,
+    cancellations,
+    onCancelled: (taskId) => {
+      scheduler.cancel(taskId);
+      emit({
+        taskId,
+        type: "task.cancelled",
+        fromAgent: ORCHESTRATOR,
+        layer: "system",
+        payloadPreview: "Task cancelled by the requester. No payment was signed.",
+      });
+    },
   })
 );
 
@@ -177,6 +198,8 @@ function startPipeline(taskId: string, task: Task): void {
     await runPipeline(taskId, task);
   }).then(() => { task.runState = "completed"; }).catch((error) => {
     task.runState = "completed";
+    // An aborted step rejects; the cancel event already says what happened.
+    if (cancellations.signalFor(taskId).aborted) return;
     console.error("[pipeline]", error);
     emit({
       taskId,
@@ -248,6 +271,8 @@ function stopOnBudgetExhaustion(
 }
 
 async function runPipeline(taskId: string, task: Task): Promise<void> {
+  const signal = cancellations.signalFor(taskId);
+  if (signal.aborted) return;
   const usage = getTaskUsageCollector(taskId);
   const policyPlan = planTaskStages(task.category);
   emit({
@@ -278,6 +303,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   });
 
   const agents = await discoverAgents();
+  if (signal.aborted) return;
   const researcherSelection = selectAgentForSkill(agents, "analyze_token");
   const evaluatorSelection = selectAgentForSkill(agents, "score_risk");
   const executorSelection = selectAgentForSkill(agents, "execute_intent");
@@ -336,10 +362,11 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
           category: task.category,
           usage_budget: usage.remainingLimits(),
         },
-        modelCallerFor(usage)
+        modelCallerFor(usage), signal
       )),
     };
   } catch (error) {
+    if (signal.aborted) return;
     if (error instanceof ModelBudgetExhaustedError) {
       stopOnBudgetExhaustion(taskId, usage, error, "research");
       return;
@@ -358,6 +385,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     });
     return;
   }
+  if (signal.aborted) return;
   emit({
     taskId,
     type: "skill.responded",
@@ -386,12 +414,14 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
         findings: research,
         usage_budget: usage.remainingLimits(),
       },
-      modelCallerFor(usage)
+      modelCallerFor(usage), signal
     );
   } catch (error) {
+    if (signal.aborted) return;
     stopOnBudgetExhaustion(taskId, usage, error, "risk");
     return;
   }
+  if (signal.aborted) return;
   emit({
     taskId,
     type: "skill.responded",
@@ -426,6 +456,8 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
         }
         return;
       }
+      // From here a cancel is refused; one that arrived first stops the run.
+      if (!cancellations.beginSigning(taskId)) return;
       return settle(taskId, approved.risk_score, [researcher.name, evaluator.name, executor.name], evaluator.name);
     },
   });

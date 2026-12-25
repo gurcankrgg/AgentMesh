@@ -20,7 +20,8 @@ export type RiskModelCaller = typeof callClaude;
 
 export async function scoreRisk(
   params: Record<string, unknown>,
-  callModel: RiskModelCaller = callClaude
+  callModel: RiskModelCaller = callClaude,
+  signal?: AbortSignal
 ): Promise<RiskEvaluation> {
   const findings = params.findings as Record<string, unknown> | undefined;
   const prompt = findings
@@ -42,12 +43,12 @@ Return JSON:
 - rationale: one-sentence explanation
 - factors: array of 3-4 risk factor strings`,
       },
-    ], 512);
+    ], 512, { signal });
   } catch (error) {
     /* A spent budget is a caller decision, not a provider failure. */
     if (error instanceof ModelBudgetExhaustedError) throw error;
     // Provider error bodies can echo raw output, so only the reason code survives.
-    console.error("[risk-sentinel] LLM provider request failed");
+    if (!signal?.aborted) console.error("[risk-sentinel] LLM provider request failed");
     return failedEvaluation("provider_error");
   }
 

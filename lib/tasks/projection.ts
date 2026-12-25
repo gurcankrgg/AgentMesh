@@ -22,7 +22,7 @@ export type TaskSnapshot = {
   execution: ExecutionResult | null;
 };
 
-const TERMINAL: ReadonlySet<Task["status"]> = new Set<Task["status"]>(["execution-complete", "failed"]);
+const TERMINAL: ReadonlySet<Task["status"]> = new Set<Task["status"]>(["execution-complete", "failed", "cancelled"]);
 
 export function isTerminal(status: Task["status"]): boolean {
   return TERMINAL.has(status);
@@ -98,6 +98,9 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
         task.status = "failed";
         if (text(data.reason)) task.failureReason = text(data.reason);
       }
+      break;
+    case "task.cancelled":
+      if (!ended) task.status = "cancelled";
       break;
     case "audit.recorded":
       if (text(data.auditKey)) task.auditKey = text(data.auditKey);

@@ -30,6 +30,7 @@ import { nextTopologyState } from "@/lib/axl/peer-health";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
 import { applyEvent } from "@/lib/tasks/projection";
+import { loadCancelToken } from "@/lib/tasks/cancel-token";
 import { AGENT_MESH } from "@/lib/constants";
 import { resolveCategoryPolicy, STAGE_META } from "@/lib/policy/categories";
 import type {
@@ -72,6 +73,7 @@ const STATUS_BADGE: Record<
   "execution-complete": { label: "Complete", variant: "success" },
   completed: { label: "Read-only complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
+  cancelled: { label: "Cancelled", variant: "warning" },
 };
 
 function getProgressMessage(task: Task, events: CoordinationEvent[]) {
@@ -117,7 +119,36 @@ export function TaskDetailClient({
     ? live
     : { task: initialTask, events: initialEvents, execution: initialExecution };
   const { task, events, execution } = snapshot;
-  const progressMessage = task.runState === "queued" ? "Queued for processing" : getProgressMessage(task, events);
+  const progressMessage =
+    task.runState === "queued" && task.status !== "cancelled" ? "Queued for processing" : getProgressMessage(task, events);
+  const [cancelToken, setCancelToken] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  // Read after mount: the server render has no access to the browser's storage.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setCancelToken(loadCancelToken(task.id));
+  }, [task.id]);
+  const canCancel = cancelToken !== null && ["submitted", "discovering", "coordinating"].includes(task.status);
+
+  async function cancel() {
+    if (!cancelToken) return;
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const res = await fetch(`/api/tasks/${task.id}/cancel`, {
+        method: "POST",
+        headers: { "X-Cancel-Token": cancelToken },
+      });
+      // The new status arrives with the stream and the next poll.
+      if (!res.ok) setCancelError((await res.json()).error ?? "The task could not be cancelled.");
+    } catch {
+      setCancelError("The task could not be cancelled. Check your connection and try again.");
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   const isRunning = progressMessage !== null;
 
   useEffect(() => onRevision(task.revision), [onRevision, task.revision]);
@@ -321,6 +352,18 @@ export function TaskDetailClient({
             </div>
           )}
           <DurationBreakdown traces={collectTraces(events)} />
+          {canCancel && (
+            <div className="mb-3">
+              <Button type="button" variant="outline" size="sm" onClick={cancel} disabled={cancelling}>
+                {cancelling ? "Cancelling…" : "Cancel task"}
+              </Button>
+            </div>
+          )}
+          {cancelError && (
+            <p role="alert" className="mb-3 text-sm text-danger">
+              {cancelError}
+            </p>
+          )}
           <CoordinationTimeline events={events} />
         </motion.div>
 

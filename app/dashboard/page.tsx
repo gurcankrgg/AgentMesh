@@ -1,5 +1,6 @@
 "use client";
 
+import { saveCancelToken } from "@/lib/tasks/cancel-token";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -162,7 +163,8 @@ export default function DashboardPage() {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error ?? "Request failed");
       }
-      const { task } = await res.json();
+      const { task, cancelToken } = await res.json();
+      if (cancelToken) saveCancelToken(task.id, cancelToken);
       const sync = openTaskSync();
       sync.announce(task.id, task.revision);
       sync.close();

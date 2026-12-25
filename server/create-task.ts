@@ -21,6 +21,8 @@ type CreateTaskOptions = {
   isConfigured: () => boolean;
   canAccept?: () => boolean;
   launch: (task: Task) => void;
+  /** Secret returned only to the submitter; needed to cancel the task. */
+  cancelTokenFor?: (taskId: string) => string;
 };
 
 // Visible ASCII without spaces, so repeated headers joined by ", " are rejected.
@@ -40,6 +42,7 @@ export function createTaskHandler({
   isConfigured,
   canAccept,
   launch,
+  cancelTokenFor,
 }: CreateTaskOptions): RequestHandler {
   const reservations = new Map<string, Reservation>();
 
@@ -72,7 +75,7 @@ export function createTaskHandler({
         });
         return;
       }
-      res.status(200).json({ task: reservation.task });
+      res.status(200).json({ task: reservation.task, cancelToken: cancelTokenFor?.(reservation.task.id) });
       return;
     }
 
@@ -116,7 +119,7 @@ export function createTaskHandler({
     });
     if (key !== undefined) reservations.set(key, { task, fingerprint: payload });
 
-    res.status(201).json({ task });
+    res.status(201).json({ task, cancelToken: cancelTokenFor?.(id) });
     launch(task);
   };
 }

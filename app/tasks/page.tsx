@@ -471,6 +471,8 @@ function StatusIcon({ status }: { status: Task["status"] }) {
     return <CheckCircle className="h-4 w-4 text-success shrink-0" />;
   if (status === "failed")
     return <XCircle className="h-4 w-4 text-danger shrink-0" />;
+  if (status === "cancelled")
+    return <XCircle className="h-4 w-4 text-foreground-dim shrink-0" />;
   if (status === "submitted")
     return <Clock className="h-4 w-4 text-foreground-dim shrink-0" />;
   return <Loader2 className="h-4 w-4 text-primary animate-spin shrink-0" />;
@@ -483,5 +485,7 @@ function StatusBadge({ status }: { status: Task["status"] }) {
     return <Badge variant="success" className="text-xs">read-only</Badge>;
   if (status === "failed")
     return <Badge variant="danger" className="text-xs">failed</Badge>;
+  if (status === "cancelled")
+    return <Badge variant="warning" className="text-xs">cancelled</Badge>;
   return <Badge variant="outline" className="text-xs capitalize">{status}</Badge>;
 }

@@ -34,6 +34,7 @@ const STATUS_BADGE: Record<
   "execution-complete": { label: "Complete", variant: "success" },
   completed: { label: "Read-only complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
+  cancelled: { label: "Cancelled", variant: "warning" },
 };
 
 const AVAILABILITY_LABEL: Record<

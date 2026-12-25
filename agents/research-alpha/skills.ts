@@ -24,7 +24,8 @@ export type ModelCaller = typeof callClaude;
 
 export async function analyzeToken(
   params: Record<string, unknown>,
-  callModel: ModelCaller = callClaude
+  callModel: ModelCaller = callClaude,
+  signal?: AbortSignal
 ): Promise<TokenResearch> {
   const prompt = (params.prompt as string) ?? JSON.stringify(params);
 
@@ -45,7 +46,8 @@ Return JSON with these fields:
 - findings: array of 3-5 bullet-point strings`,
       },
     ],
-    512
+    512,
+    { signal }
   );
 
   return parseTokenResearchOutput(text);

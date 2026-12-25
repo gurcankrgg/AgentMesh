@@ -46,6 +46,7 @@ export const TaskStatusSchema = z.enum([
   "execution-complete",
   "completed",
   "failed",
+  "cancelled",
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
@@ -142,6 +143,7 @@ export const CoordinationEventTypeSchema = z.enum([
   "usage.recorded",
   "usage.exhausted",
   "task.completed",
+  "task.cancelled",
 ]);
 export type CoordinationEventType = z.infer<typeof CoordinationEventTypeSchema>;
 

@@ -27,6 +27,7 @@ export type ClaudeMessage = {
 
 export type ModelCallOptions = {
   usage?: TaskUsageCollector;
+  signal?: AbortSignal;
 };
 
 export async function callClaude(
@@ -45,15 +46,15 @@ export async function callClaude(
   }
   const { provider, apiKey } = modelConfig(process.env);
   if (provider === "groq") {
-    return callGroq(apiKey, system, messages, maxTokens, options.usage);
+    return callGroq(apiKey, system, messages, maxTokens, options.usage, options.signal);
   }
-  return callAnthropic(apiKey, system, messages, maxTokens, options.usage);
+  return callAnthropic(apiKey, system, messages, maxTokens, options.usage, options.signal);
 }
 
 /** Binds a task budget to the model caller a skill uses. */
 export function modelCallerFor(usage: TaskUsageCollector): typeof callClaude {
-  return (system, messages, maxTokens = 1024) =>
-    callClaude(system, messages, maxTokens, { usage });
+  return (system, messages, maxTokens = 1024, options = {}) =>
+    callClaude(system, messages, maxTokens, { ...options, usage });
 }
 
 /* ── Groq (OpenAI-compatible, free tier) ──────────────────────────────────── */
@@ -62,7 +63,8 @@ async function callGroq(
   system: string,
   messages: ClaudeMessage[],
   maxTokens: number,
-  usage?: TaskUsageCollector
+  usage?: TaskUsageCollector,
+  cancel?: AbortSignal
 ): Promise<string> {
   const res = await withLlmRetry("Groq", (signal) =>
     fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -99,7 +101,7 @@ async function callGroq(
       usage?.recordFailure();
       throw error;
     }),
-    { beforeAttempt: () => usage?.beginCall() }
+    { signal: cancel, beforeAttempt: () => usage?.beginCall() }
   );
 
   const data = (await res.json()) as {
@@ -120,7 +122,8 @@ async function callAnthropic(
   system: string,
   messages: ClaudeMessage[],
   maxTokens: number,
-  usage?: TaskUsageCollector
+  usage?: TaskUsageCollector,
+  cancel?: AbortSignal
 ): Promise<string> {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   const client = new Anthropic({
@@ -155,7 +158,7 @@ async function callAnthropic(
         }
         throw error;
       }),
-    { beforeAttempt: () => usage?.beginCall() }
+    { signal: cancel, beforeAttempt: () => usage?.beginCall() }
   );
   usage?.recordUsage(response.usage);
   const block = response.content[0];

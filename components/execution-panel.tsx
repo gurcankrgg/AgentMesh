@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import { motion } from "framer-motion";
+import { ArrowUpRight, CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from "lucide-react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -11,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { SettlementVerifier } from "@/components/settlement-verifier";
 import { cn, formatTimestamp, shorten } from "@/lib/utils";
@@ -29,6 +32,7 @@ const STATUS_VISUAL: Record<
 > = {
   queued: { label: "Queued", Icon: Clock, iconClass: "text-warning", badge: "warning" },
   running: { label: "Executing", Icon: Loader2, iconClass: "text-info motion-safe:animate-spin", badge: "info" },
+  "confirmation-pending": { label: "Confirmation pending", Icon: Clock, iconClass: "text-warning", badge: "warning" },
   succeeded: { label: "Confirmed", Icon: CheckCircle2, iconClass: "text-success", badge: "success" },
   failed: { label: "Failed", Icon: XCircle, iconClass: "text-danger", badge: "danger" },
   cancelled: { label: "Cancelled", Icon: XCircle, iconClass: "text-foreground-dim", badge: "default" },
@@ -172,6 +176,8 @@ export function ExecutionPanel({
             )}
           </div>
 
+          {execution.status === "confirmation-pending" && (
+            <PendingConfirmation taskId={execution.taskId} />
           {execution.txHash && <SettlementVerifier taskId={execution.taskId} />}
           {execution.status === "succeeded" && (
             <Field label="audit artifact">
@@ -220,6 +226,51 @@ export function ExecutionPanel({
         </CardContent>
       </Card>
     </motion.div>
+  );
+}
+
+function PendingConfirmation({ taskId }: { taskId: string }) {
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function refresh() {
+    setChecking(true);
+    setMessage(null);
+    try {
+      const res = await fetch(`/api/tasks/${taskId}/refresh`, { method: "POST" });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error);
+      // A resolved status arrives through the page's regular polling.
+      setMessage(
+        body.outcome?.status === "unresolved"
+          ? `Still unresolved: ${body.outcome.reason}.`
+          : "Status updated."
+      );
+    } catch {
+      setMessage("The status could not be checked. Try again shortly.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs">
+      <p className="leading-relaxed text-foreground-muted">
+        Horizon did not confirm this transaction in time. The payment may or may
+        not have been included, so do not submit it again. Checking the status
+        only reads the ledger.
+      </p>
+      <Button variant="outline" size="sm" onClick={refresh} disabled={checking}>
+        <RefreshCw
+          aria-hidden="true"
+          className={cn("h-3 w-3", checking && "motion-safe:animate-spin")}
+        />
+        {checking ? "Checking…" : "Refresh status"}
+      </Button>
+      <p role="status" className="text-foreground-muted">
+        {message}
+      </p>
+    </div>
   );
 }
 

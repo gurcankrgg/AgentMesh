@@ -3,6 +3,8 @@ import { exitOnBadConfig } from "@/lib/config/load-env";
 import { AgentRunner } from "@/agents/shared/runner";
 import { isAuthorizedEvaluator } from "@/agents/shared/auth-stellar";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { settleWithEvents } from "@/lib/stellar/settlement";
+import { env } from "@/agents/shared/env";
 import { executionConfig } from "@/lib/config/runtime";
 import { meetsRiskThreshold } from "@/lib/risk/policy";
 
@@ -68,8 +70,9 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
     payloadPreview: "Submitting XLM payment and audit digest to Stellar Testnet",
   });
 
-  try {
-    const result = await client.settleAndRecordAudit({
+  await settleWithEvents(
+    client,
+    {
       taskId,
       destination: settings.destination,
       amountXlm: settings.amountXlm,
@@ -77,6 +80,10 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
       riskScore: params.risk_score as number | undefined,
       riskDecision: "approved",
       outcome: "Agent risk policy approved Stellar Testnet settlement",
+    },
+    AGENT_NAME,
+    (event) => runner["emit"](event)
+  );
     });
 
     await runner["emit"]({

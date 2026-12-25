@@ -28,6 +28,7 @@ import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
 import { applyEvent } from "@/lib/tasks/projection";
 import { AGENT_MESH } from "@/lib/constants";
+import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
 import type {
   CoordinationEvent,
   ExecutionResult,
@@ -64,6 +65,7 @@ const STATUS_BADGE: Record<
   discovering: { label: "Discovering agents", variant: "stellar" },
   coordinating: { label: "Agents coordinating", variant: "gensyn" },
   "execution-pending": { label: "Execution pending", variant: "warning" },
+  "confirmation-pending": { label: "Confirmation pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
 };
@@ -125,6 +127,41 @@ export function TaskDetailClient({
     es.onmessage = (e) => {
       try {
         const event: CoordinationEvent = JSON.parse(e.data);
+        setLive((previous) => {
+          if (previous.events.some((entry) => entry.id === event.id)) return previous;
+
+          const next = { ...previous.task, updatedAt: event.timestamp };
+          Object.assign(next, executionTaskPatch(next, event));
+          const nextExecution = reduceExecution(previous.execution, event);
+          if (event.type === "discovery.completed" && next.status === "submitted")
+            next.status = "discovering";
+          if (
+            event.type === "skill.invoked" &&
+            (next.status === "submitted" || next.status === "discovering")
+          )
+            next.status = "coordinating";
+          if (event.type === "skill.responded" && event.skill === "score_risk" && event.data) {
+            const d = event.data as Record<string, unknown>;
+            if (d.risk_score !== undefined) next.riskScore = d.risk_score as number;
+            if (d.decision === "approved" || d.decision === "rejected") next.riskDecision = d.decision;
+            if (d.rationale) next.finalSummary = d.rationale as string;
+          }
+          if (event.type === "task.completed") {
+            next.status = "execution-complete";
+            const d = event.data as Record<string, unknown> | undefined;
+            if (d?.auditKey) next.auditKey = d.auditKey as string;
+          }
+          if (event.type === "audit.recorded") {
+            next.auditKey = event.payloadPreview?.split(" ")[0];
+          }
+          if (
+            event.fromAgent &&
+            !next.participants.includes(event.fromAgent)
+          ) {
+            next.participants = [...next.participants, event.fromAgent];
+          }
+          return { task: next, events: [...previous.events, event], execution: nextExecution };
+        });
         setLive((previous) => applyEvent(previous, event));
       } catch {
         /* ignore malformed messages */

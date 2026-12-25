@@ -7,12 +7,17 @@ import express from "express";
 import { pathToFileURL } from "node:url";
 import { installShutdownSignals, ShutdownCoordinator } from "./shutdown";
 import { nanoid } from "nanoid";
+import { Horizon } from "@stellar/stellar-sdk";
 import { SseHub } from "@/lib/events/sse-hub";
 import { eventsToReplay } from "@/lib/events/stream";
 import { sseData } from "@/lib/events/sse";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { selectAgentForSkill, type SkillSelectionRejection } from "@/lib/skills/dispatch";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { STELLAR_TESTNET } from "@/lib/stellar/config";
+import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
+import type { LookupOutcome } from "@/lib/stellar/reconcile";
+import { refreshExecution, settleWithEvents } from "@/lib/stellar/settlement";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import { createTaskHandler, type TaskRecord } from "@/server/create-task";
@@ -50,6 +55,9 @@ function closeStreams(): void {
 }
 const streams = new SseHub();
 
+const store = new Map<string, TaskRecord>();
+const sseClients = new Map<string, Set<(data: string) => void>>();
+const refreshes = new Map<string, Promise<LookupOutcome | null>>();
 import { createStageTracker } from "@/lib/tracing/trace";
 const trackStage = createStageTracker();
 
@@ -62,6 +70,50 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   };
   const record = store.get(full.taskId);
   if (record) {
+    record.events.push(full);
+    record.task.updatedAt = full.timestamp;
+    updateStatus(record.task, full);
+    record.execution = reduceExecution(record.execution, full);
+  }
+  sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
+}
+
+function updateStatus(task: Task, event: CoordinationEvent): void {
+  Object.assign(task, executionTaskPatch(task, event));
+  switch (event.type) {
+    case "task.submitted":
+      task.status = "submitted";
+      break;
+    case "discovery.completed":
+      if (task.status === "submitted") task.status = "discovering";
+      break;
+    case "skill.invoked":
+      if (task.status === "submitted" || task.status === "discovering") {
+        task.status = "coordinating";
+      }
+      break;
+    case "skill.responded":
+      if (event.skill === "score_risk" && event.data) {
+        const data = event.data as Record<string, unknown>;
+        task.riskScore = data.risk_score as number | undefined;
+        task.riskDecision =
+          data.decision === "approved" || data.decision === "rejected"
+            ? data.decision
+            : undefined;
+        if (data.rationale) task.finalSummary = String(data.rationale);
+      }
+      break;
+    case "audit.recorded":
+      task.auditKey = (event.data?.auditKey as string | undefined) ??
+        event.payloadPreview?.split(" ")[0];
+      break;
+    case "task.completed":
+      task.status = "execution-complete";
+      break;
+  }
+
+  if (event.fromAgent && !task.participants.includes(event.fromAgent)) {
+    task.participants.push(event.fromAgent);
     const next = applyEvent(record, full);
     if (next === record) return;
     // Keep the original task reference held by the idempotency reservation.
@@ -100,6 +152,32 @@ app.get("/tasks/:id", (req, res) => {
   return res.json(record);
 });
 
+/* Read-only: looks up the original transaction hash and never submits. */
+app.post("/tasks/:id/refresh", async (req, res) => {
+  const { id } = req.params;
+  const record = store.get(id);
+  if (!record) return res.status(404).json({ error: "not_found" });
+
+  // Concurrent refreshes share one lookup so that a result is recorded once.
+  let refresh = refreshes.get(id);
+  if (!refresh && record.execution) {
+    refresh = refreshExecution(
+      new Horizon.Server(STELLAR_TESTNET.horizonUrl),
+      record.execution,
+      EXECUTOR,
+      emit
+    ).finally(() => refreshes.delete(id));
+    refreshes.set(id, refresh);
+  }
+  const outcome = (await refresh) ?? null;
+  return res.json({ ...record, outcome });
+});
+
+app.post("/tasks", (req, res) => {
+  const parsed = TaskCreateInputSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
+  }
 app.post(
   "/tasks",
   (_req, res, next) => {
@@ -326,6 +404,20 @@ async function settle(
   });
 
   try {
+    const client = new StellarTestnetClient(
+      process.env.STELLAR_EXECUTOR_SECRET ?? "",
+      process.env.STELLAR_HORIZON_URL
+    );
+    await settleWithEvents(
+      client,
+      {
+        taskId,
+        destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
+        amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
+        participants: [researcher.name, evaluator.name, executor.name],
+        riskScore: risk.risk_score as number | undefined,
+        riskDecision: "approved",
+        outcome: "Agent risk policy approved Stellar Testnet settlement",
     if (shuttingDown) {
       emit({
         taskId,
@@ -400,7 +492,9 @@ async function settle(
         txHash: result.txHash,
         ledger: result.ledger,
       },
-    });
+      EXECUTOR,
+      emit
+    );
   } catch (error) {
     emit({
       taskId,

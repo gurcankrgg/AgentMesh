@@ -14,6 +14,12 @@ import { createAuditArtifact, encodeAuditPayload } from "./audit";
 import { auditEntryNames, sanitizeTaskId, taskAuditNamespace } from "./audit";
 import { STELLAR_TESTNET } from "./config";
 import {
+  DEFAULT_LOOKUP_BUDGET,
+  definitiveRejection,
+  lookupTransaction,
+  SettlementRejectedError,
+  type LookupBudget,
+} from "./reconcile";
   createHorizonServer,
   PreflightError,
   preflightSettlement,
@@ -35,7 +41,8 @@ export type SettlementRequest = {
   onSubmissionStarted?: (txHash: string) => void;
 };
 
-export type SettlementResult = {
+/** Known as soon as the transaction is signed, before it is submitted. */
+export type SignedSettlement = {
   operationId: string;
   txHash: string;
   ledger: number;
@@ -47,6 +54,11 @@ export type SettlementResult = {
   amountXlm: string;
 };
 
+export type SettlementResult = SignedSettlement &
+  (
+    | { status: "confirmed"; ledger: number; feeCharged: string }
+    | { status: "unresolved"; reason: string }
+  );
 /** The Horizon calls a settlement makes. */
 export type SettlementServer = Horizon.Server;
 
@@ -62,6 +74,9 @@ export class StellarTestnetClient {
 
   constructor(
     secret: string,
+    horizonUrl = STELLAR_TESTNET.horizonUrl,
+    private readonly lookupBudget: LookupBudget = DEFAULT_LOOKUP_BUDGET,
+    server?: Horizon.Server
     horizonUrl: string | Horizon.Server = STELLAR_TESTNET.horizonUrl,
     { server, deadlineMs = HORIZON_DEADLINE_MS }: { server?: SettlementServer; deadlineMs?: number } = {}
   ) {
@@ -69,6 +84,7 @@ export class StellarTestnetClient {
       throw new Error("STELLAR_EXECUTOR_SECRET is required for testnet execution");
     }
     this.signer = Keypair.fromSecret(secret);
+    this.server = server ?? new Horizon.Server(horizonUrl);
     this.server = server ?? (typeof horizonUrl === "string" ? createHorizonServer(horizonUrl) : horizonUrl);
     this.deadlineMs = deadlineMs;
   }
@@ -77,6 +93,19 @@ export class StellarTestnetClient {
     return this.signer.publicKey();
   }
 
+  /**
+   * Signs and submits exactly one transaction. `onSigned` runs before submission
+   * so the caller can retain the hash. An ambiguous response is followed only by
+   * read-only lookups of that hash. Throws SettlementRejectedError when Horizon
+   * proves the transaction failed.
+   */
+  async settleAndRecordAudit(
+    request: SettlementRequest,
+    onSigned?: (signed: SignedSettlement) => void | Promise<void>
+  ): Promise<SettlementResult> {
+    if (!StrKey.isValidEd25519PublicKey(request.destination)) {
+      throw new Error("STELLAR_EXECUTION_DESTINATION must be a valid G... account");
+    }
   async settleAndRecordAudit(request: SettlementRequest): Promise<SettlementResult> {
     assertSettlementAllowed();
     // Held from reading the sequence until Horizon answers, so two tasks never
@@ -135,6 +164,9 @@ export class StellarTestnetClient {
 
     assertSettlementAllowed();
     transaction.sign(this.signer);
+    const signed: SignedSettlement = {
+      operationId: auditKey,
+      txHash: Buffer.from(transaction.hash()).toString("hex"),
     if (request.shouldSubmit && !request.shouldSubmit()) {
       throw new Error("Stellar submission cancelled before submission");
     }
@@ -162,6 +194,33 @@ export class StellarTestnetClient {
       destinationAccount: request.destination,
       amountXlm: request.amountXlm,
     };
+    await onSigned?.(signed);
+
+    try {
+      const result = await this.server.submitTransaction(transaction);
+      if (result.hash === signed.txHash && result.successful === true) {
+        return {
+          ...signed,
+          status: "confirmed",
+          ledger: result.ledger,
+          feeCharged: transaction.fee,
+        };
+      }
+      // Anything else is not proof of the outcome; ask the ledger instead.
+    } catch (error) {
+      const reason = definitiveRejection(error);
+      if (reason) throw new SettlementRejectedError(signed.txHash, reason);
+    }
+
+    const outcome = await lookupTransaction(
+      this.server,
+      signed.txHash,
+      this.lookupBudget
+    );
+    if (outcome.status === "rejected") {
+      throw new SettlementRejectedError(signed.txHash, outcome.reason);
+    }
+    return { ...signed, ...outcome };
   }
 
   /**

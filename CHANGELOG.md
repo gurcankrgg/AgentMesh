@@ -7,6 +7,14 @@ versioning for repository releases while it remains experimental.
 
 ### Added
 
+- `confirmation-pending` task and receipt status with a manual, read-only
+  status refresh.
+
+### Fixed
+
+- An ambiguous Horizon response no longer reports a payment as failed. The
+  transaction hash is retained before the single submission and reconciled with
+  a bounded lookup.
 - `GET /ready` and `pnpm stack:doctor`, which report provider, settlement,
   Testnet, agent-discovery, and optional AXL readiness. `/health` remains a
   dependency-free liveness check.

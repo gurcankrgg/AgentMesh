@@ -1,5 +1,7 @@
 import { executionConfig } from "@/lib/config/runtime";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { settleWithEvents } from "@/lib/stellar/settlement";
+import { appendEvent, updateTaskFromEvent } from "@/lib/store/tasks";
 import { appendEvent } from "@/lib/store/tasks";
 import bus from "@/lib/events/bus";
 import { meetsRiskThreshold } from "@/lib/risk/policy";
@@ -43,6 +45,16 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
     payloadPreview: "Signing Stellar Testnet XLM payment + SHA-256 audit data",
   });
 
+  await settleWithEvents(
+    client,
+    {
+      taskId,
+      destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
+      amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
+      participants,
+      riskScore: params.risk_score as number | undefined,
+      riskDecision: "approved",
+      outcome: "Agent risk policy approved Stellar Testnet settlement",
   const result = await client.settleAndRecordAudit({
     taskId,
     destination: settings.destination,
@@ -101,5 +113,7 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
       txHash: result.txHash,
       ledger: result.ledger,
     },
-  });
+    AGENT_NAME,
+    emit
+  );
 }

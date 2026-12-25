@@ -12,6 +12,7 @@ import type {
   TaskCreateInput,
 } from "@/lib/types";
 import { TaskCreateInputSchema } from "@/lib/types";
+import { createReadinessHandler } from "./readiness-route";
 
 config({ path: ".env.local" });
 config();
@@ -45,6 +46,7 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   if (record) {
     record.events.push(full);
     record.task.updatedAt = full.timestamp;
+    record.task.revision = record.events.length;
     updateStatus(record.task, full);
     if (full.type === "execution.confirmed" && full.data) {
       const data = full.data as Record<string, unknown>;
@@ -116,9 +118,12 @@ function updateStatus(task: Task, event: CoordinationEvent): void {
   }
 }
 
+// Liveness only: never add dependency checks here. Dependencies belong in /ready.
 app.get("/health", (_req, res) =>
   res.json({ ok: true, network: "stellar-testnet", event: "Stellar Meridian 2026" })
 );
+
+app.get("/ready", createReadinessHandler());
 
 app.get("/tasks", (_req, res) => {
   const tasks = [...store.values()]
@@ -156,6 +161,7 @@ app.post("/tasks", (req, res) => {
     status: "submitted",
     createdAt: now,
     updatedAt: now,
+    revision: 1,
     participants: [],
   };
   store.set(id, {

@@ -93,10 +93,12 @@ export function TaskDetailClient({
   task: initialTask,
   events: initialEvents,
   execution: initialExecution,
+  onRevision,
 }: {
   task: Task;
   events: CoordinationEvent[];
   execution: ExecutionResult | null;
+  onRevision: (revision: number | undefined) => void;
 }) {
   const [live, setLive] = useState({ task: initialTask, events: initialEvents, execution: initialExecution });
   const [topology, setTopology] = useState<TopologySnapshot | null>(null);
@@ -107,6 +109,8 @@ export function TaskDetailClient({
   const { task, events, execution } = snapshot;
   const progressMessage = getProgressMessage(task, events);
   const isRunning = progressMessage !== null;
+
+  useEffect(() => onRevision(task.revision), [onRevision, task.revision]);
 
   /* SSE subscription for real-time coordination events */
   useEffect(() => {
@@ -122,6 +126,8 @@ export function TaskDetailClient({
           if (nextEvents === previous.events) return previous;
 
           const next = { ...previous.task, updatedAt: event.timestamp };
+          // The backend adds one revision per event.
+          if (next.revision !== undefined) next.revision += 1;
           let nextExecution = previous.execution;
           if (event.type === "discovery.completed" && next.status === "submitted")
             next.status = "discovering";

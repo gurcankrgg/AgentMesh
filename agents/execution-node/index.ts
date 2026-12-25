@@ -80,6 +80,11 @@ async function runSettlement(taskId: string, params: Record<string, unknown>) {
         txHash: result.txHash,
         ledger: result.ledger,
         feeCharged: result.feeCharged,
+        auditKey: result.auditKey,
+        sourceAccount: result.sourceAccount,
+        destinationAccount: result.destinationAccount,
+        amountXlm: result.amountXlm,
+        participants: ["research-alpha", "risk-sentinel", AGENT_NAME],
         status: "succeeded",
         logs: [
           `payment ${result.amountXlm} XLM`,

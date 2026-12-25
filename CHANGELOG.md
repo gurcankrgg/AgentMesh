@@ -14,6 +14,16 @@ versioning for repository releases while it remains experimental.
   `agents`, and can re-read one configured account with `?account=G...`.
 - The agent directory lists accounts that failed to load and can retry them
   without affecting loaded agents.
+- Cursor pagination and shareable filters for the task history: bounded page
+  sizes, stable `createdAt`/`id` ordering, continuation cursors, and
+  status/category filters that are mirrored in the page URL.
+- Category policy: research, risk analysis, and wallet monitoring end with a
+  read-only outcome, and only an approved execution request settles. Unknown
+  categories never settle.
+- Per-task model usage collection with request and token budgets, reported
+  through `usage.recorded`/`usage.exhausted` events and shown on the task page.
+- Tests for pagination, history merging, category policy, usage accounting, and
+  the pipeline stage matrix.
 
 ### Changed
 
@@ -22,6 +32,10 @@ versioning for repository releases while it remains experimental.
 - Each registry account lookup is limited to five seconds.
 - Open tabs notify each other when a task is created or changes, using only the
   task ID and a new `revision` field. Polling remains the fallback.
+- `GET /tasks` keeps the `tasks` field and adds a `page` object; invalid query
+  values return `400 invalid_query` and undecodable cursors `400 invalid_cursor`.
+- Task history polls the first page and appends pages instead of loading every
+  task on each refresh.
 
 ### Fixed
 

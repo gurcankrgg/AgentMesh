@@ -25,6 +25,10 @@ import { Input, Textarea, Label } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { openTaskSync } from "@/lib/tasks/sync";
+import {
+  describeCategoryStages,
+  resolveCategoryPolicy,
+} from "@/lib/policy/categories";
 import { cn } from "@/lib/utils";
 import { DraftError, draftStore } from "@/lib/drafts";
 import { TaskCategorySchema } from "@/lib/types";
@@ -108,6 +112,8 @@ export default function DashboardPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastExample = useRef<TaskCreateInput | null>(null);
+  const policy = resolveCategoryPolicy(category);
+  const stages = describeCategoryStages(category);
   const [drafts, setDrafts] = useState<{ name: string; updatedAt: string; size: number }[]>([]);
   const [draftName, setDraftName] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);

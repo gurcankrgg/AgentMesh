@@ -21,9 +21,32 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
 
 export async function executeIntent(params: Record<string, unknown>): Promise<void> {
   const taskId = String(params.task_id ?? "unknown");
+  const category = typeof params.category === "string" ? params.category : undefined;
+  const decision = params.approved === true ? "approved" : "rejected";
+
   if (params.approved !== true || !meetsRiskThreshold(params.risk_score)) {
     throw new Error("Settlement refused: no approved risk evaluation");
   }
+
+  /* Defense in depth: only an approved execution request may reach settlement. */
+  if (!allowsSettlement(category, decision)) {
+    const plan = planTaskStages(category, decision === "approved" ? "approved" : "rejected");
+    emit({
+      taskId,
+      type: "task.completed",
+      fromAgent: AGENT_NAME,
+      layer: "system",
+      payloadPreview: `Settlement refused: ${category ?? "unknown"} tasks are read-only`,
+      data: {
+        outcome: plan.outcome,
+        settlement: "refused",
+        stages: plan.stages,
+        summary: plan.summary,
+      },
+    });
+    return;
+  }
+
   const participants = ["research-alpha", "risk-sentinel", AGENT_NAME];
   const settings = executionConfig(process.env);
   const client = new StellarTestnetClient(settings.secret, settings.horizonUrl);
@@ -65,7 +88,7 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
       txHash: result.txHash,
       ledger: result.ledger,
       feeCharged: result.feeCharged,
-        auditArtifact: result.auditArtifact,
+      auditArtifact: result.auditArtifact,
       auditKey: result.auditKey,
       sourceAccount: result.sourceAccount,
       destinationAccount: result.destinationAccount,

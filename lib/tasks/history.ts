@@ -8,7 +8,12 @@ import { compareTasksForHistory } from "./query";
 export function mergeTaskPages(existing: Task[], incoming: Task[]): Task[] {
   const byId = new Map<string, Task>();
   for (const task of existing) byId.set(task.id, task);
-  for (const task of incoming) byId.set(task.id, task);
+  for (const task of incoming) {
+    const current = byId.get(task.id);
+    /* An out-of-order response must not roll a row back to an older revision. */
+    if (current && (task.revision ?? 0) < (current.revision ?? 0)) continue;
+    byId.set(task.id, task);
+  }
   return [...byId.values()].sort(compareTasksForHistory);
 }
 

@@ -141,7 +141,8 @@ export class TaskUsageCollector {
   }
 
   exhaustionReason(): UsageExhaustionReason | null {
-    if (this.totals.requests >= this.limits.maxRequests) return "requests";
+    /* Every actual provider attempt counts, including retries. */
+    if (this.totals.attempts >= this.limits.maxRequests) return "requests";
     const tokens = this.totalTokens;
     if (tokens !== null && tokens >= this.limits.maxTokens) return "tokens";
     return null;
@@ -209,7 +210,7 @@ export class TaskUsageCollector {
 
   remainingLimits(): ModelUsageLimits {
     return {
-      maxRequests: Math.max(0, this.limits.maxRequests - this.totals.requests),
+      maxRequests: Math.max(0, this.limits.maxRequests - this.totals.attempts),
       maxTokens: Math.max(
         1,
         this.limits.maxTokens - (this.totalTokens ?? 0)

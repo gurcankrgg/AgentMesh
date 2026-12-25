@@ -32,11 +32,6 @@ import { cn, relativeTime } from "@/lib/utils";
 import { applyEvent } from "@/lib/tasks/projection";
 import { AGENT_MESH } from "@/lib/constants";
 import { resolveCategoryPolicy, STAGE_META } from "@/lib/policy/categories";
-import {
-  readOutcome,
-  readUsageSummary,
-  taskStatusForOutcome,
-} from "@/lib/tasks/lifecycle";
 import type {
   CoordinationEvent,
   ExecutionResult,

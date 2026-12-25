@@ -14,11 +14,20 @@ import { discoverAgents } from "@/lib/stellar/registry";
 import { selectAgentForSkill, type SkillSelectionRejection } from "@/lib/skills/dispatch";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { analyzeToken } from "@/agents/research-alpha/skills";
+import { modelCallerFor } from "@/lib/llm/claude";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import { createTaskHandler, type TaskRecord } from "@/server/create-task";
 import type { CoordinationEvent, Task } from "@/lib/types";
 import { createReadinessHandler } from "./readiness-route";
 import { describeRiskOutcome, settleIfApproved } from "@/lib/risk/policy";
+import {
+  InvalidTaskCursorError,
+  TaskListQueryError,
+  paginateTasks,
+  parseTaskListQuery,
+} from "@/lib/tasks/query";
+import { ModelBudgetExhaustedError, getTaskUsageCollector } from "@/lib/llm/usage";
+import { planTaskStages } from "@/lib/policy/categories";
 
 
 
@@ -107,6 +116,12 @@ app.get("/tasks", (req, res) => {
     throw error;
   }
 });
+
+app.get("/settlement/pause", (_req, res) => {
+  res.json(readSettlementPause());
+});
+
+app.get("/ready", createReadinessHandler());
 
 app.get("/tasks/:id", (req, res) => {
   const record = store.get(req.params.id);
@@ -314,13 +329,21 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   let research: Record<string, unknown>;
   try {
     research = {
-      ...(await analyzeToken({
-        task_id: taskId,
-        prompt: task.prompt,
-        category: task.category,
-      })),
+      ...(await analyzeToken(
+        {
+          task_id: taskId,
+          prompt: task.prompt,
+          category: task.category,
+          usage_budget: usage.remainingLimits(),
+        },
+        modelCallerFor(usage)
+      )),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof ModelBudgetExhaustedError) {
+      stopOnBudgetExhaustion(taskId, usage, error, "research");
+      return;
+    }
     /* Missing/unusable evidence: surface the actionable failure and stop
        before risk scoring or execution — no placeholder findings. */
     emit({
@@ -355,7 +378,20 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     layer: "gensyn",
     payloadPreview: "Forwarding findings for risk scoring",
   });
-  const risk = await scoreRisk({ task_id: taskId, findings: research });
+  let risk;
+  try {
+    risk = await scoreRisk(
+      {
+        task_id: taskId,
+        findings: research,
+        usage_budget: usage.remainingLimits(),
+      },
+      modelCallerFor(usage)
+    );
+  } catch (error) {
+    stopOnBudgetExhaustion(taskId, usage, error, "risk");
+    return;
+  }
   emit({
     taskId,
     type: "skill.responded",
@@ -401,6 +437,7 @@ async function settle(
   participants: string[],
   evaluatorName: string,
 ): Promise<void> {
+  const plan = planTaskStages(store.get(taskId)?.task.category, "approved");
   emit({
     taskId,
     type: "stellar.authorized",

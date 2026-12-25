@@ -3,7 +3,12 @@ import test from "node:test";
 import { mergeTaskPages, reconcileFirstPage, taskFilterKey } from "./history";
 import type { Task } from "@/lib/types";
 
-function task(id: string, createdAt: string, status: Task["status"] = "completed"): Task {
+function task(
+  id: string,
+  createdAt: string,
+  status: Task["status"] = "completed",
+  revision = 0
+): Task {
   return {
     id,
     title: `Task ${id}`,
@@ -13,6 +18,7 @@ function task(id: string, createdAt: string, status: Task["status"] = "completed
     createdAt,
     updatedAt: createdAt,
     participants: [],
+    revision,
   };
 }
 
@@ -48,6 +54,17 @@ test("a fresh first page updates tasks without discarding older pages", () => {
   assert.deepEqual(merged.map((entry) => entry.id), ["d", "c", "b", "a"]);
   assert.equal(merged.find((entry) => entry.id === "c")?.status, "failed");
   assert.ok(merged.some((entry) => entry.id === "a"));
+});
+
+test("a stale page does not roll a newer row back", () => {
+  const createdAt = "2026-12-01T00:00:00.000Z";
+  const loaded = [task("a", createdAt, "completed", 4)];
+  const stale = [task("a", createdAt, "discovering", 3)];
+
+  const merged = reconcileFirstPage(loaded, stale);
+
+  assert.equal(merged.find((entry) => entry.id === "a")?.status, "completed");
+  assert.equal(merged.find((entry) => entry.id === "a")?.revision, 4);
 });
 
 test("equal timestamps keep a stable id order after merging", () => {

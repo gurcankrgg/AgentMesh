@@ -392,6 +392,34 @@ jobs:
           ${{ inputs.task_id && format('--task-id {0}', inputs.task_id) || '' }}
 ```
 
+## Task categories, history, and budgets
+
+`research`, `risk-analysis`, and `wallet-monitoring` are read-only categories.
+They run the research and evaluation stages, then finish with a summary and a
+`completed` status. Only an approved `execution-request` reaches settlement, and
+an unknown category is treated as read-only. The policy lives in
+[`lib/policy/categories.ts`](./lib/policy/categories.ts) and is applied by the
+Express workflow, the direct pipeline, and the AXL agents.
+
+`GET /tasks` returns bounded pages ordered by `createdAt` and `id`:
+
+```bash
+curl "$BACKEND_URL/tasks?limit=20&status=failed&category=execution-request"
+curl "$BACKEND_URL/tasks?limit=20&cursor=<page.nextCursor>"
+```
+
+The response keeps the `tasks` field and adds a `page` object with `limit`,
+`hasMore`, `nextCursor`, and `total`. Invalid query values return
+`400 invalid_query`; an undecodable cursor returns `400 invalid_cursor`. The
+history page mirrors those filters in the URL.
+
+Each task records a compact usage summary: call attempts, provider-reported
+token counts, and the configured limits. A counter the provider never reports
+stays `unknown` instead of `0`. Once the request or token budget is spent the
+pipeline stops before the next model call and ends without settlement. Usage
+reports contain counts only; prompts, requests, and credentials are never
+included.
+
 ## Development
 
 ```bash

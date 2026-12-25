@@ -5,9 +5,12 @@ import {
   ModelBudgetExhaustedError,
   TaskUsageCollector,
 } from "@/lib/llm/usage";
+import { LlmProviderError } from "@/lib/llm/retryPolicy";
+import { parseRiskResponse } from "@/lib/risk/policy";
 import { TaskCategorySchema } from "@/lib/types";
 import type {
   Agent,
+  AgentCapability,
   CoordinationEvent,
   Task,
   TaskCategory,
@@ -16,13 +19,39 @@ import type {
 
 const CATEGORIES = TaskCategorySchema.options;
 
-function agent(role: Agent["role"], name: string, peerId: string): Agent {
+const RESEARCH = {
+  token: "XLM",
+  pair: "XLM/USDC",
+  liquidity: "deep",
+  volatility24h: "1.2%",
+  sentiment: "neutral",
+  summary: "Liquidity is steady and volume is average for the week.",
+  findings: ["Order book depth is stable", "No unusual wallet activity"],
+};
+
+const SCORED = {
+  risk_score: 7,
+  rationale: "Scenario decision",
+  factors: ["steady liquidity"],
+};
+
+/* A rejecting evaluation must also score below the fixed threshold. */
+function scored(decision: "approved" | "rejected") {
+  return { ...SCORED, risk_score: decision === "approved" ? 7 : 2, decision, threshold: 6 };
+}
+
+function agent(
+  role: Agent["role"],
+  name: string,
+  peerId: string,
+  capabilities: AgentCapability[]
+): Agent {
   return {
     name,
     stellarAccount: `G${"A".repeat(55)}`,
     description: `${role} agent`,
     role,
-    capabilities: [],
+    capabilities,
     skills: [],
     axlPeerId: peerId,
     axlEndpoint: "http://localhost:9003",
@@ -32,9 +61,9 @@ function agent(role: Agent["role"], name: string, peerId: string): Agent {
   };
 }
 
-const researcher = agent("researcher", "research-alpha", "peer-research");
-const sentinel = agent("evaluator", "risk-sentinel", "peer-risk");
-const executor = agent("executor", "execution-node", "peer-executor");
+const researcher = agent("researcher", "research-alpha", "peer-research", ["research"]);
+const sentinel = agent("evaluator", "risk-sentinel", "peer-risk", ["risk"]);
+const executor = agent("executor", "execution-node", "peer-executor", ["execution"]);
 
 type Scenario = {
   category: TaskCategory | string;
@@ -45,10 +74,10 @@ type Scenario = {
   limits?: { maxRequests: number; maxTokens: number };
 };
 
-async function run(scenario: Scenario) {
-  const task: Task = {
+function makeTask(scenario: Pick<Scenario, "category">, title = "Scenario task"): Task {
+  return {
     id: "task-1",
-    title: "Scenario task",
+    title,
     prompt: "Evaluate the configured Testnet payment",
     category: scenario.category as TaskCategory,
     status: "submitted",
@@ -56,22 +85,22 @@ async function run(scenario: Scenario) {
     updatedAt: "2026-12-01T00:00:00.000Z",
     participants: [],
   };
+}
+
+async function run(scenario: Scenario) {
+  const task = makeTask(scenario);
 
   const events: CoordinationEvent[] = [];
   const calls: string[] = [];
+  const settlements: Record<string, unknown>[] = [];
   const usage = new TaskUsageCollector(
     task.id,
     scenario.limits ?? { maxRequests: 8, maxTokens: 20_000 }
   );
 
   const defaults = {
-    analyze: (async () => ({ sentiment: "neutral", volatility24h: "1.2%" })) as PipelineDependencies["analyzeToken"],
-    score: (async () => ({
-      risk_score: 7,
-      decision: scenario.decision,
-      rationale: "Scenario decision",
-      threshold: 6,
-    })) as PipelineDependencies["scoreRisk"],
+    analyze: (async () => ({ ...RESEARCH })) as PipelineDependencies["analyzeToken"],
+    score: (async () => scored(scenario.decision)) as PipelineDependencies["scoreRisk"],
   };
 
   const deps: Partial<PipelineDependencies> = {
@@ -85,23 +114,17 @@ async function run(scenario: Scenario) {
       calls.push("score_risk");
       return (scenario.score ?? defaults.score)(params, collector);
     },
-    executeIntent: async () => {
+    executeIntent: async (params) => {
       calls.push("execute_intent");
+      settlements.push(params);
     },
     axlAvailable: async () => scenario.transport === "axl",
     sendA2A: async (_peerId, skill) => {
       calls.push(skill);
       if (skill === "score_risk") {
-        return {
-          result: {
-            risk_score: 7,
-            decision: scenario.decision,
-            rationale: "AXL decision",
-            threshold: 6,
-          },
-        };
+        return { result: scored(scenario.decision) };
       }
-      return { result: { sentiment: "neutral", volatility24h: "1.2%" } };
+      return { result: { ...RESEARCH } };
     },
     usageFor: () => usage,
     emit: (event) => {
@@ -118,6 +141,7 @@ async function run(scenario: Scenario) {
   return {
     events,
     calls,
+    settlements,
     usage,
     completion: events.find((event) => event.type === "task.completed"),
     policyEvent: events.find((event) => event.type === "policy.applied"),
@@ -127,6 +151,11 @@ async function run(scenario: Scenario) {
 function outcomeOf(event: CoordinationEvent | undefined): TaskOutcome | undefined {
   const data = event?.data as Record<string, unknown> | undefined;
   return data?.outcome as TaskOutcome | undefined;
+}
+
+function summaryOf(event: CoordinationEvent | undefined): string {
+  const data = event?.data as Record<string, unknown> | undefined;
+  return String(data?.summary ?? "");
 }
 
 for (const transport of ["direct", "axl"] as const) {
@@ -206,12 +235,12 @@ test("usage is reported after research and after evaluation", async () => {
     analyze: async (_params, collector) => {
       collector.beginCall();
       collector.recordUsage({ prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
-      return { sentiment: "neutral" };
+      return { ...RESEARCH };
     },
     score: async (_params, collector) => {
       collector.beginCall();
       collector.recordUsage({ input_tokens: 50, output_tokens: 10 });
-      return { risk_score: 7, decision: "approved", rationale: "ok" };
+      return scored("approved");
     },
   });
 
@@ -234,11 +263,11 @@ test("a task that exhausts its budget stops before the second stage", async () =
     analyze: async (_params, collector) => {
       collector.beginCall();
       collector.recordUsage({ total_tokens: 120 });
-      return { sentiment: "neutral" };
+      return { ...RESEARCH };
     },
     score: async (_params, collector) => {
       collector.beginCall();
-      return { risk_score: 7, decision: "approved", rationale: "ok" };
+      return scored("approved");
     },
   });
 
@@ -288,16 +317,7 @@ test("remote AXL usage summaries are merged into the task budget", async () => {
     exhaustionReason: null,
   };
 
-  const task: Task = {
-    id: "task-1",
-    title: "Remote usage",
-    prompt: "Collect wallet signals",
-    category: "wallet-monitoring",
-    status: "submitted",
-    createdAt: "2026-12-01T00:00:00.000Z",
-    updatedAt: "2026-12-01T00:00:00.000Z",
-    participants: [],
-  };
+  const task = makeTask({ category: "wallet-monitoring" }, "Remote usage");
   const events: CoordinationEvent[] = [];
   const usage = new TaskUsageCollector("task-1", { maxRequests: 8, maxTokens: 20_000 });
 
@@ -308,11 +328,11 @@ test("remote AXL usage summaries are merged into the task budget", async () => {
     sendA2A: async (_peerId, skill) => {
       if (skill === "score_risk") {
         return {
-          result: { risk_score: 7, decision: "approved", rationale: "ok" },
+          result: scored("approved"),
           usage: { ...remoteSummary },
         };
       }
-      return { result: { sentiment: "neutral" }, usage: { ...remoteSummary } };
+      return { result: { ...RESEARCH }, usage: { ...remoteSummary } };
     },
     usageFor: () => usage,
     emit: (event) => {
@@ -331,16 +351,7 @@ test("remote AXL usage summaries are merged into the task budget", async () => {
 });
 
 test("discovery failures end the task without calling a model", async () => {
-  const task: Task = {
-    id: "task-2",
-    title: "Discovery failure",
-    prompt: "Anything long enough",
-    category: "research",
-    status: "submitted",
-    createdAt: "2026-12-01T00:00:00.000Z",
-    updatedAt: "2026-12-01T00:00:00.000Z",
-    participants: [],
-  };
+  const task = makeTask({ category: "research" }, "Discovery failure");
   const events: CoordinationEvent[] = [];
   const calls: string[] = [];
 
@@ -363,4 +374,82 @@ test("discovery failures end the task without calling a model", async () => {
 
   assert.deepEqual(calls, []);
   assert.ok(events.some((event) => event.type === "execution.failed"));
+});
+
+/* ── Fail-closed risk policy ───────────────────────────────────────────────
+ * The executor is a fake, so a settlement would be visible as a recorded call.
+ * Every rejected evaluation must leave that list empty.
+ */
+function assertNoSettlement(result: Awaited<ReturnType<typeof run>>) {
+  assert.deepEqual(result.settlements, []);
+  assert.ok(!result.calls.includes("execute_intent"));
+  assert.equal(
+    result.events.filter((event) => event.type === "execution.requested").length,
+    0
+  );
+  assert.notEqual(outcomeOf(result.completion), "settled");
+  assert.equal(result.completion?.type, "task.completed");
+}
+
+test("an execution request with malformed model JSON is never settled", async () => {
+  const result = await run({
+    category: "execution-request",
+    decision: "approved",
+    transport: "direct",
+    score: async () => parseRiskResponse('{"risk_score": 7, "decision":'),
+  });
+
+  assertNoSettlement(result);
+  assert.equal(outcomeOf(result.completion), "failed");
+  assert.match(summaryOf(result.completion), /invalid_json/);
+});
+
+test("a contradictory model decision is never settled", async () => {
+  const result = await run({
+    category: "execution-request",
+    decision: "approved",
+    transport: "direct",
+    /* A high score with a rejecting decision: the model contradicts itself. */
+    score: async () =>
+      parseRiskResponse(
+        JSON.stringify({
+          risk_score: 9,
+          decision: "rejected",
+          rationale: "Looks risky",
+          factors: ["thin liquidity"],
+        })
+      ),
+  });
+
+  assertNoSettlement(result);
+  assert.equal(outcomeOf(result.completion), "failed");
+  assert.match(summaryOf(result.completion), /conflicting_decision/);
+});
+
+test("exhausted provider retries are never settled", async () => {
+  const result = await run({
+    category: "execution-request",
+    decision: "approved",
+    transport: "direct",
+    score: async () => {
+      throw new LlmProviderError("Groq", "provider", 503);
+    },
+  });
+
+  assertNoSettlement(result);
+  assert.equal(outcomeOf(result.completion), "failed");
+  /* The provider message is not echoed; only a fixed reason code is used. */
+  assert.match(summaryOf(result.completion), /evaluator_unavailable/);
+});
+
+test("a valid approval still settles exactly once through the fake executor", async () => {
+  const result = await run({
+    category: "execution-request",
+    decision: "approved",
+    transport: "direct",
+  });
+
+  assert.equal(result.settlements.length, 1);
+  assert.equal(result.settlements[0].risk_score, 7);
+  assert.equal(result.settlements[0].approved, true);
 });

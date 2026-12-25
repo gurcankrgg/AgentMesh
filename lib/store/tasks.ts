@@ -50,76 +50,15 @@ export function appendEvent(event: CoordinationEvent): void {
   const db = readDB();
   const record = db[event.taskId];
   if (!record) return;
-  record.events.push(event);
-  record.task.updatedAt = event.timestamp;
+  db[event.taskId] = applyEvent(record, event);
   writeDB(db);
 }
 
+/** Applies one coordination event to the stored task. */
 export function updateTaskFromEvent(event: CoordinationEvent): void {
   const db = readDB();
   const record = db[event.taskId];
   if (!record) return;
-  const task = record.task;
-
-  switch (event.type) {
-    case "task.submitted":
-      task.status = "submitted";
-      break;
-    case "discovery.completed":
-      if (task.status === "submitted") task.status = "discovering";
-      break;
-    case "skill.invoked":
-      if (task.status === "submitted" || task.status === "discovering")
-        task.status = "coordinating";
-      break;
-    case "execution.requested":
-      task.status = "execution-pending";
-      break;
-    case "execution.confirmed":
-      if (event.data) {
-        const d = event.data as Record<string, unknown>;
-        task.executionTxHash = d.txHash as string | undefined;
-        task.executionLedger = d.ledger as number | undefined;
-      }
-      task.status = "execution-complete";
-      break;
-    case "execution.failed":
-      task.status = "failed";
-      break;
-    case "audit.recorded":
-      task.auditKey = event.payloadPreview?.split(" ")[0];
-      break;
-    case "policy.applied": {
-      const stages = readStages(event.data?.stages);
-      if (stages) task.stages = stages;
-      break;
-    }
-    case "usage.recorded":
-    case "usage.exhausted": {
-      const usage = readUsageSummary(event.data);
-      if (usage) task.usage = usage;
-      break;
-    }
-    case "task.completed":
-      if (event.data) {
-        const d = event.data as Record<string, unknown>;
-        if (d.auditKey) task.auditKey = d.auditKey as string;
-        if (d.ledger) task.executionLedger = d.ledger as number;
-        if (d.txHash) task.executionTxHash = d.txHash as string;
-        if (typeof d.summary === "string") task.finalSummary = d.summary;
-        const outcome = readOutcome(d.outcome);
-        if (outcome) task.outcome = outcome;
-        task.status = taskStatusForOutcome(outcome);
-        break;
-      }
-      task.status = "execution-complete";
-      break;
-  }
-
-  if (event.fromAgent && !task.participants.includes(event.fromAgent)) {
-    task.participants.push(event.fromAgent);
-  }
-
   db[event.taskId] = applyEvent(record, event);
   writeDB(db);
 }

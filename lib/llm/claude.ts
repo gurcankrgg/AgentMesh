@@ -7,7 +7,7 @@
  * task budget before the request is sent and the provider-reported usage is
  * recorded afterwards.
  */
-import type { TaskUsageCollector } from "./usage";
+import { ModelBudgetExhaustedError, type TaskUsageCollector } from "./usage";
 
 import {
   classifyStatus,
@@ -35,11 +35,25 @@ export async function callClaude(
   maxTokens = 1024,
   options: ModelCallOptions = {}
 ): Promise<string> {
+  /* Refuse before touching provider config or the network; every attempt is
+     checked again inside the provider call, retries included. */
+  if (options.usage?.exhausted) {
+    throw new ModelBudgetExhaustedError(
+      options.usage.exhaustionReason() ?? "requests",
+      options.usage.taskId
+    );
+  }
   const { provider, apiKey } = modelConfig(process.env);
   if (provider === "groq") {
-    return callGroq(apiKey, system, messages, maxTokens);
+    return callGroq(apiKey, system, messages, maxTokens, options.usage);
   }
-  return callAnthropic(apiKey, system, messages, maxTokens);
+  return callAnthropic(apiKey, system, messages, maxTokens, options.usage);
+}
+
+/** Binds a task budget to the model caller a skill uses. */
+export function modelCallerFor(usage: TaskUsageCollector): typeof callClaude {
+  return (system, messages, maxTokens = 1024) =>
+    callClaude(system, messages, maxTokens, { usage });
 }
 
 /* ── Groq (OpenAI-compatible, free tier) ──────────────────────────────────── */
@@ -81,7 +95,11 @@ async function callGroq(
         );
       }
       return response;
-    })
+    }).catch((error: unknown) => {
+      usage?.recordFailure();
+      throw error;
+    }),
+    { beforeAttempt: () => usage?.beginCall() }
   );
 
   const data = (await res.json()) as {
@@ -127,6 +145,7 @@ async function callAnthropic(
         { signal }
       )
       .catch((error: unknown) => {
+        usage?.recordFailure();
         const status =
           typeof error === "object" && error !== null && "status" in error
             ? Number((error as { status: unknown }).status)
@@ -135,8 +154,10 @@ async function callAnthropic(
           throw new LlmProviderError("Anthropic", classifyStatus(status), status);
         }
         throw error;
-      })
+      }),
+    { beforeAttempt: () => usage?.beginCall() }
   );
+  usage?.recordUsage(response.usage);
   const block = response.content[0];
   if (!block || block.type !== "text" || !block.text) {
     throw new LlmProviderError("Anthropic", "provider");

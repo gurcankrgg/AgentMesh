@@ -32,6 +32,7 @@ const STATUS_BADGE: Record<
   coordinating: { label: "Agents coordinating", variant: "gensyn" },
   "execution-pending": { label: "Execution pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
+  completed: { label: "Read-only complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },
 };
 

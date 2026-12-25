@@ -5,6 +5,7 @@ import { isAuthorizedEvaluator } from "@/agents/shared/auth-stellar";
 import { StellarTestnetClient } from "@/lib/stellar/client";
 import { executionConfig } from "@/lib/config/runtime";
 import { meetsRiskThreshold } from "@/lib/risk/policy";
+import { allowsSettlement, planTaskStages } from "@/lib/policy/categories";
 
 const AGENT_NAME = "execution-node";
 const AXL_PORT = 9005;

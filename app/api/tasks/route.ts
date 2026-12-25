@@ -1,8 +1,21 @@
 import { BACKEND_URL } from "@/lib/backend";
 import { proxyJson } from "@/lib/backend-proxy";
+import { TASK_LIST_FILTER_PARAMS } from "@/lib/tasks/query";
+
+/* Only the history filters are forwarded; other query parameters stay local. */
+function tasksPath(request: Request): string {
+  const incoming = new URL(request.url).searchParams;
+  const forwarded = new URLSearchParams();
+  for (const param of TASK_LIST_FILTER_PARAMS) {
+    const value = incoming.get(param);
+    if (value !== null) forwarded.set(param, value);
+  }
+  const query = forwarded.toString();
+  return query ? `/tasks?${query}` : "/tasks";
+}
 
 export async function GET(request: Request) {
-  return proxyJson(BACKEND_URL, "/tasks", request);
+  return proxyJson(BACKEND_URL, tasksPath(request), request);
 }
 
 export async function POST(request: Request) {

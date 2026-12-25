@@ -55,6 +55,8 @@ export const TaskSchema = z.object({
   status: TaskStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Number of events recorded for the task; increases with every change. */
+  revision: z.number().int().positive().optional(),
   participants: z.array(z.string()).default([]),
   riskScore: z.number().min(0).max(10).optional(),
   riskDecision: z.enum(["approved", "rejected"]).optional(),

@@ -18,6 +18,8 @@ export type ReviewedPaymentExecution = {
   riskDecision: "approved" | "rejected";
   outcome: string;
   currentConfig?: PaymentConfig;
+  shouldSubmit?: () => boolean;
+  onSubmissionStarted?: (txHash: string) => void;
 };
 
 export async function executeReviewedPayment(
@@ -47,5 +49,7 @@ export async function executeReviewedPayment(
     riskScore: input.riskScore,
     riskDecision: "approved",
     outcome: input.outcome,
+    shouldSubmit: input.shouldSubmit,
+    onSubmissionStarted: input.onSubmissionStarted,
   });
 }

@@ -108,6 +108,13 @@ async function startHarness(options: HarnessOptions = {}) {
           txHash: "a".repeat(64),
           ledger: 12345,
           feeCharged: "100",
+          auditArtifact: {
+            version: 1,
+            algorithm: "sha256",
+            encoding: "base64",
+            payload: "e30=",
+            digest: "b".repeat(64),
+          },
           auditKey: `audit.${request.taskId}`,
           sourceAccount: config.sourcePublicKey,
           destinationAccount: request.destination,

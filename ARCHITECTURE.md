@@ -64,6 +64,6 @@ Vercel hosts the Next.js UI and proxies task requests and live events to the Exp
 
 Render needs `STELLAR_AGENT_ACCOUNTS`, `STELLAR_EXECUTOR_SECRET`, `STELLAR_EXECUTION_DESTINATION`, and either `GROQ_API_KEY` or `ANTHROPIC_API_KEY`. Keep the executor seed and LLM key in Render's environment settings. The [Render Blueprint](./render.yaml) installs the dependencies needed by `pnpm server:start` and checks `/health`.
 
-Check `/health` directly on Render before testing the dashboard. A healthy response is HTTP 200 with `"ok": true`. If Render returns `Service Suspended`, check the service's status and suspension reason in the [Render Dashboard](https://dashboard.render.com/).
+Check `/health` directly on Render before testing the dashboard. A healthy response is HTTP 200 with `"ok": true`, which only shows that the process is running. Then check `/ready`: HTTP 200 means every required dependency is usable, and HTTP 503 lists each failed check with an action. Keep Render's `healthCheckPath` on `/health`; pointing it at `/ready` would let a Horizon outage restart or block a working service. If Render returns `Service Suspended`, check the service's status and suspension reason in the [Render Dashboard](https://dashboard.render.com/).
 
 Built for **Stellar Meridian 2026**.

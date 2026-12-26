@@ -120,6 +120,21 @@ Notifications only make updates faster. Visible tabs keep polling, so the views 
 
 `GET /stream/:taskId` writes to a client only while its socket accepts data. When `write()` reports backpressure, frames wait in a per-client queue until `drain`. A client with more than 100 queued live events is disconnected; no event is skipped within a connection, and the browser reconnects and receives the task history again. History replay honors the same backpressure and does not count against the limit. `GET /health` reports `streams`: active clients and tasks, queued and dropped frames, and overflow and error disconnects.
 
+## Category policy and settlement boundary
+
+`lib/policy/categories.ts` defines the stages for each task category. Research,
+risk analysis, and wallet monitoring end after `research` and `risk` with a
+read-only outcome. Only an approved `execution-request` continues to
+`settlement`; an unknown category is treated as read-only. The Express
+workflow, the direct pipeline, and the AXL executor all consult the same policy,
+and the executor refuses settlement for any category that is not an approved
+execution request.
+
+Each task also carries a model usage summary. `lib/llm/usage.ts` keeps one
+collector per task, records provider-reported token counts and call attempts,
+and refuses new model calls once `LLM_MAX_REQUESTS_PER_TASK` or
+`LLM_MAX_TOKENS_PER_TASK` is reached.
+
 ## Failure behavior
 
 - Missing agent accounts stop discovery with a visible event.

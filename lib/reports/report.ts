@@ -131,7 +131,10 @@ function describeMissingFields(
       "The run failed before completion, so later events and a receipt may be absent."
     );
   }
-  if (task.status !== "execution-complete" && task.status !== "failed") {
+  if (task.status === "cancelled") {
+    missing.push("The run was cancelled before anything was signed.");
+  }
+  if (!["execution-complete", "failed", "cancelled"].includes(task.status)) {
     missing.push(
       "The run has not finished; the decision, outcome and receipt may still be pending."
     );
@@ -197,7 +200,7 @@ export function buildTaskReport(
   const receipt = buildReceipt(source);
   const rationale = task.finalSummary ? redactText(task.finalSummary) : null;
   const isTerminal =
-    task.status === "execution-complete" || task.status === "failed";
+    ["execution-complete", "failed", "cancelled"].includes(task.status);
 
   return {
     schema: REPORT_SCHEMA,

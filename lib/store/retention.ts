@@ -2,7 +2,7 @@ import type { CoordinationEvent, Task } from "@/lib/types";
 
 /** Bounded event retention for completed tasks (issue #65). */
 export const DEFAULT_RETENTION_DAYS = 30;
-const TERMINAL = new Set(["execution-complete", "failed"]);
+const TERMINAL = new Set(["execution-complete", "failed", "cancelled"]);
 
 export type ArchivableRecord = {
   task: Task & { archivedAt?: string };

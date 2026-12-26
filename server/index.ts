@@ -19,11 +19,21 @@ import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-sta
 import type { LookupOutcome } from "@/lib/stellar/reconcile";
 import { refreshExecution, settleWithEvents } from "@/lib/stellar/settlement";
 import { analyzeToken } from "@/agents/research-alpha/skills";
+import { modelCallerFor } from "@/lib/llm/claude";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
 import { createTaskHandler, type TaskRecord } from "@/server/create-task";
 import type { CoordinationEvent, Task } from "@/lib/types";
 import { createReadinessHandler } from "./readiness-route";
+import { createCancelHandler, createCancellations } from "./cancel";
 import { describeRiskOutcome, settleIfApproved } from "@/lib/risk/policy";
+import {
+  InvalidTaskCursorError,
+  TaskListQueryError,
+  paginateTasks,
+  parseTaskListQuery,
+} from "@/lib/tasks/query";
+import { ModelBudgetExhaustedError, getTaskUsageCollector } from "@/lib/llm/usage";
+import { planTaskStages } from "@/lib/policy/categories";
 
 
 
@@ -33,7 +43,7 @@ const app = express();
 app.use(express.json());
 app.use((_req, res, next) => {
   res.header("Access-Control-Allow-Origin", "*");
-  res.header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, Last-Event-ID");
+  res.header("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, Last-Event-ID, X-Cancel-Token");
   next();
 });
 
@@ -46,6 +56,7 @@ const scheduler = new TaskScheduler({
   maxActive: Number(process.env.MAX_ACTIVE_TASKS ?? 2),
   maxWaiting: Number(process.env.MAX_WAITING_TASKS ?? 2),
 });
+const cancellations = createCancellations();
 const activePipelines = new Set<Promise<void>>();
 const openStreams = new Set<express.Response>();
 let shuttingDown = false;
@@ -135,16 +146,36 @@ app.get("/health", (_req, res) =>
   })
 );
 
-app.get("/settlement/pause", (_req, res) => { res.json(readSettlementPause()); });
+app.get("/tasks", (req, res) => {
+  let query;
+  try {
+    query = parseTaskListQuery(req.query as Record<string, unknown>);
+  } catch (error) {
+    if (error instanceof TaskListQueryError) {
+      return res.status(400).json({ error: "invalid_query", issues: error.issues });
+    }
+    throw error;
+  }
+
+  try {
+    const page = paginateTasks(
+      [...store.values()].map((record) => record.task),
+      query
+    );
+    return res.json(page);
+  } catch (error) {
+    if (error instanceof InvalidTaskCursorError) {
+      return res.status(400).json({ error: "invalid_cursor" });
+    }
+    throw error;
+  }
+});
+
+app.get("/settlement/pause", (_req, res) => {
+  res.json(readSettlementPause());
+});
 
 app.get("/ready", createReadinessHandler());
-
-app.get("/tasks", (_req, res) => {
-  const tasks = [...store.values()]
-    .map((record) => record.task)
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  res.json({ tasks, queue: { active: scheduler.active, waiting: scheduler.waiting } });
-});
 
 app.get("/tasks/:id", (req, res) => {
   const record = store.get(req.params.id);
@@ -197,6 +228,25 @@ app.post(
       if (record) record.submissionState = "not_started";
       startPipeline(task.id, task);
     },
+    cancelTokenFor: (taskId) => cancellations.tokenFor(taskId),
+  })
+);
+
+app.post(
+  "/tasks/:id/cancel",
+  createCancelHandler({
+    store,
+    cancellations,
+    onCancelled: (taskId) => {
+      scheduler.cancel(taskId);
+      emit({
+        taskId,
+        type: "task.cancelled",
+        fromAgent: ORCHESTRATOR,
+        layer: "system",
+        payloadPreview: "Task cancelled by the requester. No payment was signed.",
+      });
+    },
   })
 );
 
@@ -226,6 +276,8 @@ function startPipeline(taskId: string, task: Task): void {
     await runPipeline(taskId, task);
   }).then(() => { task.runState = "completed"; }).catch((error) => {
     task.runState = "completed";
+    // An aborted step rejects; the cancel event already says what happened.
+    if (cancellations.signalFor(taskId).aborted) return;
     console.error("[pipeline]", error);
     emit({
       taskId,
@@ -242,7 +294,84 @@ function startPipeline(taskId: string, task: Task): void {
   );
 }
 
+function emitUsage(
+  taskId: string,
+  usage: ReturnType<typeof getTaskUsageCollector>
+): void {
+  const summary = usage.summary();
+  emit({
+    taskId,
+    type: "usage.recorded",
+    fromAgent: ORCHESTRATOR,
+    layer: "system",
+    payloadPreview: `Model usage: ${summary.requests}/${summary.limits.maxRequests} requests, ${summary.totalTokens ?? "unknown"} tokens`,
+    data: { ...summary },
+  });
+}
+
+function stopOnBudgetExhaustion(
+  taskId: string,
+  usage: ReturnType<typeof getTaskUsageCollector>,
+  error: unknown,
+  stage: "research" | "risk"
+): void {
+  if (!(error instanceof ModelBudgetExhaustedError)) {
+    emit({
+      taskId,
+      type: "execution.failed",
+      fromAgent: ORCHESTRATOR,
+      layer: "gensyn",
+      payloadPreview:
+        error instanceof Error ? error.message : `The ${stage} stage failed`,
+    });
+    return;
+  }
+
+  emit({
+    taskId,
+    type: "usage.exhausted",
+    fromAgent: ORCHESTRATOR,
+    layer: "system",
+    payloadPreview: `Model call budget exhausted (${error.reason}) before the ${stage} stage — no settlement submitted`,
+    data: { ...usage.summary(), stage },
+  });
+  emit({
+    taskId,
+    type: "task.completed",
+    layer: "system",
+    payloadPreview: "Task stopped at the model call budget without settlement",
+    data: {
+      outcome: "failed",
+      settlement: "skipped",
+      summary: "Model call budget exhausted before settlement.",
+    },
+  });
+}
+
 async function runPipeline(taskId: string, task: Task): Promise<void> {
+  const signal = cancellations.signalFor(taskId);
+  if (signal.aborted) return;
+  const usage = getTaskUsageCollector(taskId);
+  const policyPlan = planTaskStages(task.category);
+  emit({
+    taskId,
+    type: "policy.applied",
+    fromAgent: ORCHESTRATOR,
+    layer: "system",
+    payloadPreview: `${policyPlan.policy.label}: ${policyPlan.stages.join(" → ")} — ${
+      policyPlan.policy.settlement === "allowed"
+        ? "settlement permitted after approval"
+        : "no settlement for this category"
+    }`,
+    data: {
+      category: task.category,
+      stages: policyPlan.stages,
+      plannedOutcome: policyPlan.outcome,
+      settlement: policyPlan.settlement,
+      summary: policyPlan.policy.description,
+    },
+  });
+
   emit({
     taskId,
     type: "discovery.completed",
@@ -252,6 +381,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   });
 
   const agents = await discoverAgents();
+  if (signal.aborted) return;
   const researcherSelection = selectAgentForSkill(agents, "analyze_token");
   const evaluatorSelection = selectAgentForSkill(agents, "score_risk");
   const executorSelection = selectAgentForSkill(agents, "execute_intent");
@@ -303,13 +433,22 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
   let research: Record<string, unknown>;
   try {
     research = {
-      ...(await analyzeToken({
-        task_id: taskId,
-        prompt: task.prompt,
-        category: task.category,
-      })),
+      ...(await analyzeToken(
+        {
+          task_id: taskId,
+          prompt: task.prompt,
+          category: task.category,
+          usage_budget: usage.remainingLimits(),
+        },
+        modelCallerFor(usage), signal
+      )),
     };
-  } catch {
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error instanceof ModelBudgetExhaustedError) {
+      stopOnBudgetExhaustion(taskId, usage, error, "research");
+      return;
+    }
     /* Missing/unusable evidence: surface the actionable failure and stop
        before risk scoring or execution — no placeholder findings. */
     emit({
@@ -324,6 +463,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     });
     return;
   }
+  if (signal.aborted) return;
   emit({
     taskId,
     type: "skill.responded",
@@ -333,6 +473,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     payloadPreview: `Research complete: sentiment=${research.sentiment ?? "?"}`,
     data: research,
   });
+  emitUsage(taskId, usage);
 
   emit({
     taskId,
@@ -343,7 +484,22 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     layer: "gensyn",
     payloadPreview: "Forwarding findings for risk scoring",
   });
-  const risk = await scoreRisk({ task_id: taskId, findings: research });
+  let risk;
+  try {
+    risk = await scoreRisk(
+      {
+        task_id: taskId,
+        findings: research,
+        usage_budget: usage.remainingLimits(),
+      },
+      modelCallerFor(usage), signal
+    );
+  } catch (error) {
+    if (signal.aborted) return;
+    stopOnBudgetExhaustion(taskId, usage, error, "risk");
+    return;
+  }
+  if (signal.aborted) return;
   emit({
     taskId,
     type: "skill.responded",
@@ -353,6 +509,7 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
     payloadPreview: describeRiskOutcome(risk),
     data: risk,
   });
+  emitUsage(taskId, usage);
 
   await settleIfApproved(risk, {
     blocked: (blocked) =>
@@ -377,6 +534,8 @@ async function runPipeline(taskId: string, task: Task): Promise<void> {
         }
         return;
       }
+      // From here a cancel is refused; one that arrived first stops the run.
+      if (!cancellations.beginSigning(taskId)) return;
       return settle(taskId, approved.risk_score, [researcher.name, evaluator.name, executor.name], evaluator.name);
     },
   });
@@ -388,6 +547,7 @@ async function settle(
   participants: string[],
   evaluatorName: string,
 ): Promise<void> {
+  const plan = planTaskStages(store.get(taskId)?.task.category, "approved");
   emit({
     taskId,
     type: "stellar.authorized",
@@ -488,6 +648,10 @@ async function settle(
       layer: "system",
       payloadPreview: "Stellar Testnet execution pipeline complete",
       data: {
+        outcome: "settled",
+        settlement: "submitted",
+        stages: plan.stages,
+        summary: plan.summary,
         auditKey: result.auditKey,
         txHash: result.txHash,
         ledger: result.ledger,

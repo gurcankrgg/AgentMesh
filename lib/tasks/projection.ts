@@ -8,6 +8,13 @@ import { receiptFromEvent } from "@/lib/execution-receipt";
  * text and is never read here.
  */
 import type { CoordinationEvent, ExecutionResult, Task } from "@/lib/types";
+import {
+  readOutcome,
+  readStages,
+  readUsageSummary,
+  taskStatusForOutcome,
+} from "@/lib/tasks/lifecycle";
+
 
 export type TaskSnapshot = {
   task: Task;
@@ -15,7 +22,7 @@ export type TaskSnapshot = {
   execution: ExecutionResult | null;
 };
 
-const TERMINAL: ReadonlySet<Task["status"]> = new Set<Task["status"]>(["execution-complete", "failed"]);
+const TERMINAL: ReadonlySet<Task["status"]> = new Set<Task["status"]>(["execution-complete", "failed", "cancelled"]);
 
 export function isTerminal(status: Task["status"]): boolean {
   return TERMINAL.has(status);
@@ -92,15 +99,37 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
         if (text(data.reason)) task.failureReason = text(data.reason);
       }
       break;
+    case "task.cancelled":
+      if (!ended) task.status = "cancelled";
+      break;
     case "audit.recorded":
       if (text(data.auditKey)) task.auditKey = text(data.auditKey);
       break;
-    case "task.completed":
-      if (!ended) task.status = "execution-complete";
+    case "policy.applied": {
+      const stages = readStages(data.stages);
+      if (stages) task.stages = stages;
+      break;
+    }
+    case "usage.recorded":
+    case "usage.exhausted": {
+      const usage = readUsageSummary(data);
+      if (usage) task.usage = usage;
+      break;
+    }
+    case "task.completed": {
+      const outcome = readOutcome(data.outcome);
+      if (outcome) {
+        task.outcome = outcome;
+        task.status = taskStatusForOutcome(outcome);
+      } else if (!ended) {
+        task.status = "execution-complete";
+      }
+      if (text(data.summary)) task.finalSummary = text(data.summary);
       if (text(data.auditKey)) task.auditKey = text(data.auditKey);
       if (text(data.txHash)) task.executionTxHash = text(data.txHash);
       if (num(data.ledger) !== undefined) task.executionLedger = num(data.ledger);
       break;
+    }
   }
 
   if (event.fromAgent && !task.participants.includes(event.fromAgent)) {

@@ -526,6 +526,11 @@ export function createStageTracker() {
         ? "failed" : event.data?.decision === "rejected" ? "rejected" : "succeeded";
       return current.recorder.end(current.span.context, outcome);
     }
+    if (type === "task.cancelled") {
+      if (!current) return;
+      active.delete(taskId);
+      return current.recorder.end(current.span.context, "incomplete");
+    }
     const stage = type === "discovery.completed" ? "discovery" :
       type === "execution.requested" ? "settlement" :
       type === "skill.invoked" || type === "axl.send" ?

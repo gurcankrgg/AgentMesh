@@ -45,9 +45,55 @@ export const TaskStatusSchema = z.enum([
   "execution-pending",
   "confirmation-pending",
   "execution-complete",
+  "completed",
   "failed",
+  "cancelled",
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+/* Stage a task can run. Settlement is reserved for approved execution requests. */
+export const TaskStageSchema = z.enum(["research", "risk", "settlement"]);
+export type TaskStage = z.infer<typeof TaskStageSchema>;
+
+export const TaskOutcomeSchema = z.enum([
+  "settled",
+  "read-only",
+  "rejected",
+  "failed",
+]);
+export type TaskOutcome = z.infer<typeof TaskOutcomeSchema>;
+
+/* Provider-reported usage. null means the provider did not report the counter. */
+export const TokenUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  totalTokens: z.number().int().nonnegative().nullable(),
+});
+export type TokenUsage = z.infer<typeof TokenUsageSchema>;
+
+export const ModelUsageLimitsSchema = z.object({
+  maxRequests: z.number().int().positive(),
+  maxTokens: z.number().int().positive(),
+});
+export type ModelUsageLimits = z.infer<typeof ModelUsageLimitsSchema>;
+
+export const UsageExhaustionReasonSchema = z.enum(["requests", "tokens"]);
+export type UsageExhaustionReason = z.infer<typeof UsageExhaustionReasonSchema>;
+
+export const TaskUsageSummarySchema = z.object({
+  taskId: z.string(),
+  requests: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  failedRequests: z.number().int().nonnegative(),
+  unknownUsageRequests: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative().nullable(),
+  outputTokens: z.number().int().nonnegative().nullable(),
+  totalTokens: z.number().int().nonnegative().nullable(),
+  limits: ModelUsageLimitsSchema,
+  exhausted: z.boolean(),
+  exhaustionReason: UsageExhaustionReasonSchema.nullable(),
+});
+export type TaskUsageSummary = z.infer<typeof TaskUsageSummarySchema>;
 
 export const TaskSchema = z.object({
   id: z.string(),
@@ -66,6 +112,9 @@ export const TaskSchema = z.object({
   executionLedger: z.number().optional(),
   auditKey: z.string().optional(),
   finalSummary: z.string().optional(),
+  outcome: TaskOutcomeSchema.optional(),
+  stages: z.array(TaskStageSchema).optional(),
+  usage: TaskUsageSummarySchema.optional(),
   failureReason: z.string().optional(),
   runState: z.enum(["queued", "running", "completed"]).optional(),
   archivedAt: z.string().optional(),
@@ -82,6 +131,7 @@ export type TaskCreateInput = z.infer<typeof TaskCreateInputSchema>;
 export const CoordinationEventTypeSchema = z.enum([
   "task.submitted",
   "discovery.completed",
+  "policy.applied",
   "axl.send",
   "axl.recv",
   "skill.invoked",
@@ -93,7 +143,10 @@ export const CoordinationEventTypeSchema = z.enum([
   "execution.confirmed",
   "execution.failed",
   "audit.recorded",
+  "usage.recorded",
+  "usage.exhausted",
   "task.completed",
+  "task.cancelled",
 ]);
 export type CoordinationEventType = z.infer<typeof CoordinationEventTypeSchema>;
 

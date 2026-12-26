@@ -364,7 +364,7 @@ function extractOutcome(record: TaskRecord): StageExtraction {
           },
   };
 
-  const incomplete = !["execution-complete", "failed"].includes(task.status);
+  const incomplete = !["execution-complete", "failed", "cancelled"].includes(task.status);
   return {
     cells,
     fields: OUTCOME_FIELDS,
@@ -382,6 +382,9 @@ function settlementOutcome(
   const txHash = task.executionTxHash ?? execution?.txHash;
   if (task.riskDecision === "rejected") {
     return { value: "Rejected — no payment sent", status: "present" };
+  }
+  if (task.status === "cancelled") {
+    return { value: "Cancelled — no payment sent", status: "present" };
   }
   if (task.status === "failed" || execution?.status === "failed") {
     return { value: "Failed — no confirmed payment", status: "present" };

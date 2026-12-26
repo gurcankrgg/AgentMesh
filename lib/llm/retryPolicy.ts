@@ -87,7 +87,13 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export async function withLlmRetry<T>(
   provider: string,
   attempt: (signal: AbortSignal) => Promise<T>,
-  options: { deadlineMs?: number; maxRetries?: number; signal?: AbortSignal } = {}
+  options: {
+    deadlineMs?: number;
+    maxRetries?: number;
+    signal?: AbortSignal;
+    /** Runs before every attempt, retries included. Its errors are never wrapped. */
+    beforeAttempt?: () => void;
+  } = {}
 ): Promise<T> {
   const deadlineMs = options.deadlineMs ?? LLM_DEADLINE_MS;
   const maxRetries = options.maxRetries ?? LLM_MAX_RETRIES;
@@ -95,6 +101,7 @@ export async function withLlmRetry<T>(
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
 
   for (let tryIndex = 0; ; tryIndex++) {
+    options.beforeAttempt?.();
     try {
       return await attempt(signal);
     } catch (error) {

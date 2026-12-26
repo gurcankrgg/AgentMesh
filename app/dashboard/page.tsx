@@ -1,5 +1,6 @@
 "use client";
 
+import { saveCancelToken } from "@/lib/tasks/cancel-token";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -25,6 +26,10 @@ import { Input, Textarea, Label } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { openTaskSync } from "@/lib/tasks/sync";
+import {
+  describeCategoryStages,
+  resolveCategoryPolicy,
+} from "@/lib/policy/categories";
 import { cn } from "@/lib/utils";
 import { DraftError, draftStore } from "@/lib/drafts";
 import { TaskCategorySchema } from "@/lib/types";
@@ -108,6 +113,8 @@ export default function DashboardPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lastExample = useRef<TaskCreateInput | null>(null);
+  const policy = resolveCategoryPolicy(category);
+  const stages = describeCategoryStages(category);
   const [drafts, setDrafts] = useState<{ name: string; updatedAt: string; size: number }[]>([]);
   const [draftName, setDraftName] = useState("");
   const [draftError, setDraftError] = useState<string | null>(null);
@@ -156,7 +163,8 @@ export default function DashboardPage() {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error ?? "Request failed");
       }
-      const { task } = await res.json();
+      const { task, cancelToken } = await res.json();
+      if (cancelToken) saveCancelToken(task.id, cancelToken);
       const sync = openTaskSync();
       sync.announce(task.id, task.revision);
       sync.close();
@@ -317,6 +325,29 @@ export default function DashboardPage() {
                         </div>
                       </button>
                     ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-foreground-dim">
+                    <span className="uppercase tracking-wider">stages</span>
+                    {stages.map((stage, index) => (
+                      <span key={stage.stage} className="flex items-center gap-1.5">
+                        {index > 0 && <span aria-hidden="true">→</span>}
+                        <span className="rounded border border-border px-1.5 py-0.5">
+                          {stage.stage}
+                        </span>
+                      </span>
+                    ))}
+                    <span
+                      className={cn(
+                        "rounded border px-1.5 py-0.5",
+                        policy.settlement === "allowed"
+                          ? "border-settlement/40 text-settlement"
+                          : "border-border text-foreground-dim"
+                      )}
+                    >
+                      {policy.settlement === "allowed"
+                        ? "settlement after approval"
+                        : "no settlement"}
+                    </span>
                   </div>
                 </div>
 
@@ -502,14 +533,18 @@ export default function DashboardPage() {
           >
             <Card>
               <CardHeader>
-                <CardTitle className="text-sm">Pipeline overview</CardTitle>
+                <CardTitle className="text-sm">Expected stages</CardTitle>
               </CardHeader>
               <CardContent className="space-y-3">
                 {[
                   { step: "01", label: "Stellar discovery", badge: "stellar" as const, desc: "Agents resolved from account data entries" },
                   { step: "02", label: "AXL coordination", badge: "gensyn" as const, desc: "A2A delegation across 3 real mesh nodes" },
-                  { step: "03", label: "Stellar execution", badge: "settlement" as const, desc: "Native XLM payment submitted to testnet" },
-                  { step: "04", label: "Atomic audit", badge: "stellar" as const, desc: "SHA-256 digest recorded with manageData" },
+                  ...stages.map((stage, index) => ({
+                    step: String(index + 3).padStart(2, "0"),
+                    label: stage.label,
+                    badge: (stage.stage === "settlement" ? "settlement" : "gensyn") as "settlement" | "gensyn",
+                    desc: stage.description,
+                  })),
                 ].map(({ step, label, badge, desc }) => (
                   <div key={step} className="flex items-start gap-3">
                     <span className="font-mono text-[10px] text-foreground-dim mt-0.5 w-5 shrink-0">{step}</span>
@@ -522,6 +557,11 @@ export default function DashboardPage() {
                     </div>
                   </div>
                 ))}
+                <p className="text-[11px] text-foreground-dim">
+                  {policy.settlement === "allowed"
+                    ? "Settlement runs only after an approving risk decision."
+                    : "Read-only category: the task ends with a summary and no payment."}
+                </p>
               </CardContent>
             </Card>
           </motion.div>

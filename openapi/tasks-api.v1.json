@@ -1,0 +1,2292 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AgentMesh Task API",
+    "version": "1.0.0",
+    "description": "HTTP task API exposed by the Next.js proxy routes and the AgentMesh backend. All task activity is Stellar Testnet only."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Same-origin Next.js proxy"
+    }
+  ],
+  "paths": {
+    "/api/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "summary": "List tasks with filters and cursor pagination",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TaskStatus"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/TaskCategory"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of tasks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                },
+                "example": {
+                  "tasks": [
+                    {
+                      "id": "task_123",
+                      "title": "Evaluate Stellar Testnet payment",
+                      "prompt": "Check the recipient and amount before settlement.",
+                      "category": "risk-analysis",
+                      "status": "submitted",
+                      "createdAt": "2026-01-01T00:00:00.000Z",
+                      "updatedAt": "2026-01-01T00:00:01.000Z",
+                      "revision": 1,
+                      "participants": []
+                    }
+                  ],
+                  "page": {
+                    "limit": 20,
+                    "hasMore": false,
+                    "nextCursor": null,
+                    "total": 1
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query parameters or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backend unavailable or waking up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Backend timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createTask",
+        "summary": "Create a task",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Visible ASCII 1-255 chars without spaces. Reusing it for the same body returns 200 with the original task.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCreateInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Idempotent replay of an existing task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateTaskResponse"
+                },
+                "example": {
+                  "task": {
+                    "id": "task_123",
+                    "title": "Evaluate Stellar Testnet payment",
+                    "prompt": "Check the recipient and amount before settlement.",
+                    "category": "risk-analysis",
+                    "status": "submitted",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:01.000Z",
+                    "revision": 1,
+                    "participants": []
+                  },
+                  "cancelToken": "cancel-token-example"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Task created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateTaskResponse"
+                },
+                "example": {
+                  "task": {
+                    "id": "task_123",
+                    "title": "Evaluate Stellar Testnet payment",
+                    "prompt": "Check the recipient and amount before settlement.",
+                    "category": "risk-analysis",
+                    "status": "submitted",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:01.000Z",
+                    "revision": 1,
+                    "participants": []
+                  },
+                  "cancelToken": "cancel-token-example"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON body, invalid input, or invalid Idempotency-Key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Idempotency-Key already used for a different task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "This Idempotency-Key was already used for a different task. Use a new key.",
+                  "code": "idempotency_conflict"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Queue is full",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "queue_full"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backend unavailable or shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Backend timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}": {
+      "get": {
+        "operationId": "getTaskDetail",
+        "summary": "Get a task with its coordination events and execution result",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task detail snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetailResponse"
+                },
+                "example": {
+                  "task": {
+                    "id": "task_123",
+                    "title": "Evaluate Stellar Testnet payment",
+                    "prompt": "Check the recipient and amount before settlement.",
+                    "category": "risk-analysis",
+                    "status": "submitted",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:01.000Z",
+                    "revision": 1,
+                    "participants": []
+                  },
+                  "events": [
+                    {
+                      "id": "task_123-init",
+                      "taskId": "task_123",
+                      "type": "task.submitted",
+                      "timestamp": "2026-01-01T00:00:00.000Z",
+                      "layer": "system",
+                      "payloadPreview": "New risk-analysis task accepted"
+                    }
+                  ],
+                  "execution": null
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backend unavailable or waking up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Backend timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/cancel": {
+      "post": {
+        "operationId": "cancelTask",
+        "summary": "Cancel a task before signing starts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "X-Cancel-Token",
+            "in": "header",
+            "required": true,
+            "description": "Token returned when the task was created.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelTaskResponse"
+                },
+                "example": {
+                  "task": {
+                    "id": "task_123",
+                    "title": "Evaluate Stellar Testnet payment",
+                    "prompt": "Check the recipient and amount before settlement.",
+                    "category": "risk-analysis",
+                    "status": "cancelled",
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "updatedAt": "2026-01-01T00:00:01.000Z",
+                    "revision": 1,
+                    "participants": []
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller does not own the cancel token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Task already ended or settlement has started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backend unavailable or waking up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Backend timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/stream/{taskId}": {
+      "get": {
+        "operationId": "streamTaskEvents",
+        "summary": "Server-Sent Events stream of task coordination events",
+        "description": "Streams text/event-stream. Each event frame carries `id: <event.id>`, `data: <CoordinationEvent JSON>`, then a blank line. Lines starting with `:` are comments (heartbeats) and MUST be ignored. Reconnect with `Last-Event-ID` to resume strictly after the last decoded event id; an unknown id triggers a full replay that clients reconcile by event id.",
+        "parameters": [
+          {
+            "name": "taskId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Resume strictly after this event id. Unknown ids trigger a full replay.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Event stream of CoordinationEvent frames. The schema is a string; decode each data line with parseTaskStreamFrame from lib/api/tasks-client.ts.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "id: task_123-init\ndata: {\"id\":\"task_123-init\",\"taskId\":\"task_123\",\"type\":\"task.submitted\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"layer\":\"system\",\"payloadPreview\":\"New risk-analysis task accepted\"}\n\n"
+              }
+            }
+          },
+          "404": {
+            "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Backend returned an invalid or empty event stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Backend unavailable or shutting down",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Task": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 4
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 8
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "research",
+              "risk-analysis",
+              "wallet-monitoring",
+              "execution-request"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "submitted",
+              "discovering",
+              "coordinating",
+              "execution-pending",
+              "execution-complete",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "participants": {
+            "default": [],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "riskScore": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "riskDecision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "executionTxHash": {
+            "type": "string"
+          },
+          "executionLedger": {
+            "type": "number"
+          },
+          "auditKey": {
+            "type": "string"
+          },
+          "finalSummary": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "settled",
+              "read-only",
+              "rejected",
+              "failed"
+            ]
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "research",
+                "risk",
+                "settlement"
+              ]
+            }
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "taskId": {
+                "type": "string"
+              },
+              "requests": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "attempts": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "failedRequests": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "unknownUsageRequests": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "inputTokens": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "outputTokens": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "totalTokens": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "limits": {
+                "type": "object",
+                "properties": {
+                  "maxRequests": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "maxTokens": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "maxRequests",
+                  "maxTokens"
+                ],
+                "additionalProperties": false
+              },
+              "exhausted": {
+                "type": "boolean"
+              },
+              "exhaustionReason": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "requests",
+                      "tokens"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "taskId",
+              "requests",
+              "attempts",
+              "failedRequests",
+              "unknownUsageRequests",
+              "inputTokens",
+              "outputTokens",
+              "totalTokens",
+              "limits",
+              "exhausted",
+              "exhaustionReason"
+            ],
+            "additionalProperties": false
+          },
+          "failureReason": {
+            "type": "string"
+          },
+          "runState": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed"
+            ]
+          },
+          "archivedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "prompt",
+          "category",
+          "status",
+          "createdAt",
+          "updatedAt",
+          "participants"
+        ],
+        "additionalProperties": false
+      },
+      "TaskCreateInput": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 120
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 2000
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "research",
+              "risk-analysis",
+              "wallet-monitoring",
+              "execution-request"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "prompt",
+          "category"
+        ]
+      },
+      "TaskStatus": {
+        "type": "string",
+        "enum": [
+          "submitted",
+          "discovering",
+          "coordinating",
+          "execution-pending",
+          "execution-complete",
+          "completed",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "TaskCategory": {
+        "type": "string",
+        "enum": [
+          "research",
+          "risk-analysis",
+          "wallet-monitoring",
+          "execution-request"
+        ]
+      },
+      "CoordinationEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "task.submitted",
+              "discovery.completed",
+              "policy.applied",
+              "axl.send",
+              "axl.recv",
+              "skill.invoked",
+              "skill.responded",
+              "stellar.authorized",
+              "execution.requested",
+              "execution.confirmed",
+              "execution.failed",
+              "audit.recorded",
+              "usage.recorded",
+              "usage.exhausted",
+              "task.completed",
+              "task.cancelled"
+            ]
+          },
+          "fromAgent": {
+            "type": "string"
+          },
+          "toAgent": {
+            "type": "string"
+          },
+          "fromPeerId": {
+            "type": "string"
+          },
+          "toPeerId": {
+            "type": "string"
+          },
+          "skill": {
+            "type": "string"
+          },
+          "payloadPreview": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "layer": {
+            "default": "gensyn",
+            "type": "string",
+            "enum": [
+              "stellar",
+              "gensyn",
+              "system"
+            ]
+          },
+          "trace": {
+            "type": "object",
+            "properties": {
+              "traceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "stage": {
+                "type": "string",
+                "enum": [
+                  "discovery",
+                  "research",
+                  "risk",
+                  "execution",
+                  "settlement"
+                ]
+              },
+              "attempt": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "startedAt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "parentTraceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "started",
+                  "succeeded",
+                  "failed",
+                  "rejected",
+                  "incomplete"
+                ]
+              },
+              "endedAt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "elapsedMs": {
+                "type": "number",
+                "minimum": 0
+              },
+              "agent": {
+                "type": "string"
+              },
+              "transport": {
+                "type": "string",
+                "enum": [
+                  "direct",
+                  "axl"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "traceId",
+              "taskId",
+              "stage",
+              "attempt",
+              "startedAt",
+              "outcome"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "taskId",
+          "type",
+          "timestamp",
+          "layer"
+        ],
+        "additionalProperties": false
+      },
+      "TaskListResponse": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 4
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 8
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "research",
+                    "risk-analysis",
+                    "wallet-monitoring",
+                    "execution-request"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "submitted",
+                    "discovering",
+                    "coordinating",
+                    "execution-pending",
+                    "execution-complete",
+                    "completed",
+                    "failed",
+                    "cancelled"
+                  ]
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "participants": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "riskScore": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 10
+                },
+                "riskDecision": {
+                  "type": "string",
+                  "enum": [
+                    "approved",
+                    "rejected"
+                  ]
+                },
+                "executionTxHash": {
+                  "type": "string"
+                },
+                "executionLedger": {
+                  "type": "number"
+                },
+                "auditKey": {
+                  "type": "string"
+                },
+                "finalSummary": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "settled",
+                    "read-only",
+                    "rejected",
+                    "failed"
+                  ]
+                },
+                "stages": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "research",
+                      "risk",
+                      "settlement"
+                    ]
+                  }
+                },
+                "usage": {
+                  "type": "object",
+                  "properties": {
+                    "taskId": {
+                      "type": "string"
+                    },
+                    "requests": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "attempts": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "failedRequests": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "unknownUsageRequests": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "inputTokens": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "outputTokens": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "totalTokens": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "limits": {
+                      "type": "object",
+                      "properties": {
+                        "maxRequests": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "maxTokens": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "maxRequests",
+                        "maxTokens"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "exhausted": {
+                      "type": "boolean"
+                    },
+                    "exhaustionReason": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "requests",
+                            "tokens"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "taskId",
+                    "requests",
+                    "attempts",
+                    "failedRequests",
+                    "unknownUsageRequests",
+                    "inputTokens",
+                    "outputTokens",
+                    "totalTokens",
+                    "limits",
+                    "exhausted",
+                    "exhaustionReason"
+                  ],
+                  "additionalProperties": false
+                },
+                "failureReason": {
+                  "type": "string"
+                },
+                "runState": {
+                  "type": "string",
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed"
+                  ]
+                },
+                "archivedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "prompt",
+                "category",
+                "status",
+                "createdAt",
+                "updatedAt",
+                "participants"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "hasMore": {
+                "type": "boolean"
+              },
+              "nextCursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "limit",
+              "hasMore",
+              "nextCursor",
+              "total"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "tasks",
+          "page"
+        ],
+        "additionalProperties": false
+      },
+      "TaskDetailResponse": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 4
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 8
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "research",
+                  "risk-analysis",
+                  "wallet-monitoring",
+                  "execution-request"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "submitted",
+                  "discovering",
+                  "coordinating",
+                  "execution-pending",
+                  "execution-complete",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "participants": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "riskScore": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "riskDecision": {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "rejected"
+                ]
+              },
+              "executionTxHash": {
+                "type": "string"
+              },
+              "executionLedger": {
+                "type": "number"
+              },
+              "auditKey": {
+                "type": "string"
+              },
+              "finalSummary": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "settled",
+                  "read-only",
+                  "rejected",
+                  "failed"
+                ]
+              },
+              "stages": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "research",
+                    "risk",
+                    "settlement"
+                  ]
+                }
+              },
+              "usage": {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "failedRequests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unknownUsageRequests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "inputTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outputTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "totalTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "limits": {
+                    "type": "object",
+                    "properties": {
+                      "maxRequests": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxTokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "maxRequests",
+                      "maxTokens"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "exhaustionReason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "requests",
+                          "tokens"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "requests",
+                  "attempts",
+                  "failedRequests",
+                  "unknownUsageRequests",
+                  "inputTokens",
+                  "outputTokens",
+                  "totalTokens",
+                  "limits",
+                  "exhausted",
+                  "exhaustionReason"
+                ],
+                "additionalProperties": false
+              },
+              "failureReason": {
+                "type": "string"
+              },
+              "runState": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "completed"
+                ]
+              },
+              "archivedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "prompt",
+              "category",
+              "status",
+              "createdAt",
+              "updatedAt",
+              "participants"
+            ],
+            "additionalProperties": false
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "taskId": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "task.submitted",
+                    "discovery.completed",
+                    "policy.applied",
+                    "axl.send",
+                    "axl.recv",
+                    "skill.invoked",
+                    "skill.responded",
+                    "stellar.authorized",
+                    "execution.requested",
+                    "execution.confirmed",
+                    "execution.failed",
+                    "audit.recorded",
+                    "usage.recorded",
+                    "usage.exhausted",
+                    "task.completed",
+                    "task.cancelled"
+                  ]
+                },
+                "fromAgent": {
+                  "type": "string"
+                },
+                "toAgent": {
+                  "type": "string"
+                },
+                "fromPeerId": {
+                  "type": "string"
+                },
+                "toPeerId": {
+                  "type": "string"
+                },
+                "skill": {
+                  "type": "string"
+                },
+                "payloadPreview": {
+                  "type": "string"
+                },
+                "data": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "timestamp": {
+                  "type": "string"
+                },
+                "layer": {
+                  "default": "gensyn",
+                  "type": "string",
+                  "enum": [
+                    "stellar",
+                    "gensyn",
+                    "system"
+                  ]
+                },
+                "trace": {
+                  "type": "object",
+                  "properties": {
+                    "traceId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "taskId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "discovery",
+                        "research",
+                        "risk",
+                        "execution",
+                        "settlement"
+                      ]
+                    },
+                    "attempt": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "startedAt": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "parentTraceId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "started",
+                        "succeeded",
+                        "failed",
+                        "rejected",
+                        "incomplete"
+                      ]
+                    },
+                    "endedAt": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "elapsedMs": {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    "agent": {
+                      "type": "string"
+                    },
+                    "transport": {
+                      "type": "string",
+                      "enum": [
+                        "direct",
+                        "axl"
+                      ]
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "traceId",
+                    "taskId",
+                    "stage",
+                    "attempt",
+                    "startedAt",
+                    "outcome"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "taskId",
+                "type",
+                "timestamp",
+                "layer"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "operationId": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "queued",
+                      "running",
+                      "succeeded",
+                      "failed",
+                      "cancelled"
+                    ]
+                  },
+                  "txHash": {
+                    "type": "string"
+                  },
+                  "ledger": {
+                    "type": "number"
+                  },
+                  "feeCharged": {
+                    "type": "string"
+                  },
+                  "auditKey": {
+                    "type": "string"
+                  },
+                  "sourceAccount": {
+                    "type": "string"
+                  },
+                  "destinationAccount": {
+                    "type": "string"
+                  },
+                  "amountXlm": {
+                    "type": "string"
+                  },
+                  "participants": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "chain": {
+                    "default": "stellar-testnet",
+                    "type": "string",
+                    "const": "stellar-testnet"
+                  },
+                  "startedAt": {
+                    "type": "string"
+                  },
+                  "completedAt": {
+                    "type": "string"
+                  },
+                  "logs": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "errorMessage": {
+                    "type": "string"
+                  },
+                  "blockedReason": {
+                    "type": "string"
+                  },
+                  "auditArtifact": {
+                    "type": "object",
+                    "properties": {
+                      "version": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "algorithm": {
+                        "type": "string",
+                        "const": "sha256"
+                      },
+                      "encoding": {
+                        "type": "string",
+                        "const": "base64"
+                      },
+                      "payload": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "digest": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "algorithm",
+                      "encoding",
+                      "payload",
+                      "digest"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "operationId",
+                  "status",
+                  "chain",
+                  "startedAt",
+                  "logs"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "task",
+          "events",
+          "execution"
+        ],
+        "additionalProperties": false
+      },
+      "CreateTaskResponse": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 4
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 8
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "research",
+                  "risk-analysis",
+                  "wallet-monitoring",
+                  "execution-request"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "submitted",
+                  "discovering",
+                  "coordinating",
+                  "execution-pending",
+                  "execution-complete",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "participants": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "riskScore": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "riskDecision": {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "rejected"
+                ]
+              },
+              "executionTxHash": {
+                "type": "string"
+              },
+              "executionLedger": {
+                "type": "number"
+              },
+              "auditKey": {
+                "type": "string"
+              },
+              "finalSummary": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "settled",
+                  "read-only",
+                  "rejected",
+                  "failed"
+                ]
+              },
+              "stages": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "research",
+                    "risk",
+                    "settlement"
+                  ]
+                }
+              },
+              "usage": {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "failedRequests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unknownUsageRequests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "inputTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outputTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "totalTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "limits": {
+                    "type": "object",
+                    "properties": {
+                      "maxRequests": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxTokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "maxRequests",
+                      "maxTokens"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "exhaustionReason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "requests",
+                          "tokens"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "requests",
+                  "attempts",
+                  "failedRequests",
+                  "unknownUsageRequests",
+                  "inputTokens",
+                  "outputTokens",
+                  "totalTokens",
+                  "limits",
+                  "exhausted",
+                  "exhaustionReason"
+                ],
+                "additionalProperties": false
+              },
+              "failureReason": {
+                "type": "string"
+              },
+              "runState": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "completed"
+                ]
+              },
+              "archivedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "prompt",
+              "category",
+              "status",
+              "createdAt",
+              "updatedAt",
+              "participants"
+            ],
+            "additionalProperties": false
+          },
+          "cancelToken": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "additionalProperties": false
+      },
+      "CancelTaskResponse": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 4
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 8
+              },
+              "category": {
+                "type": "string",
+                "enum": [
+                  "research",
+                  "risk-analysis",
+                  "wallet-monitoring",
+                  "execution-request"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "submitted",
+                  "discovering",
+                  "coordinating",
+                  "execution-pending",
+                  "execution-complete",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "participants": {
+                "default": [],
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "riskScore": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              },
+              "riskDecision": {
+                "type": "string",
+                "enum": [
+                  "approved",
+                  "rejected"
+                ]
+              },
+              "executionTxHash": {
+                "type": "string"
+              },
+              "executionLedger": {
+                "type": "number"
+              },
+              "auditKey": {
+                "type": "string"
+              },
+              "finalSummary": {
+                "type": "string"
+              },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "settled",
+                  "read-only",
+                  "rejected",
+                  "failed"
+                ]
+              },
+              "stages": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "research",
+                    "risk",
+                    "settlement"
+                  ]
+                }
+              },
+              "usage": {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "requests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "attempts": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "failedRequests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unknownUsageRequests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "inputTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "outputTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "totalTokens": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "limits": {
+                    "type": "object",
+                    "properties": {
+                      "maxRequests": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "maxTokens": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "maxRequests",
+                      "maxTokens"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "exhaustionReason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "requests",
+                          "tokens"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "requests",
+                  "attempts",
+                  "failedRequests",
+                  "unknownUsageRequests",
+                  "inputTokens",
+                  "outputTokens",
+                  "totalTokens",
+                  "limits",
+                  "exhausted",
+                  "exhaustionReason"
+                ],
+                "additionalProperties": false
+              },
+              "failureReason": {
+                "type": "string"
+              },
+              "runState": {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "completed"
+                ]
+              },
+              "archivedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "prompt",
+              "category",
+              "status",
+              "createdAt",
+              "updatedAt",
+              "participants"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "additionalProperties": false
+      },
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

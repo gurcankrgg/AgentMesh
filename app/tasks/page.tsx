@@ -26,6 +26,7 @@ import {
   type TaskStatus,
 } from "@/lib/types";
 import type { TaskPage } from "@/lib/tasks/query";
+import { listTasks } from "@/lib/api/tasks-client";
 import { reconcileFirstPage, taskFilterKey } from "@/lib/tasks/history";
 import { openTaskSync } from "@/lib/tasks/sync";
 
@@ -49,35 +50,16 @@ function parseFilters(params: URLSearchParams): Filters {
   };
 }
 
-function buildQuery(filters: Filters, cursor: string | null): string {
-  const params = new URLSearchParams();
-  if (filters.status) params.set("status", filters.status);
-  if (filters.category) params.set("category", filters.category);
-  params.set("limit", String(PAGE_SIZE));
-  if (cursor) params.set("cursor", cursor);
-  return params.toString();
-}
-
 async function requestPage(
   filters: Filters,
   cursor: string | null
 ): Promise<TaskPage> {
-  const res = await fetch(`/api/tasks?${buildQuery(filters, cursor)}`, {
-    cache: "no-store",
+  return listTasks({
+    limit: PAGE_SIZE,
+    cursor: cursor ?? undefined,
+    status: filters.status || undefined,
+    category: filters.category || undefined,
   });
-  const data = (await res.json().catch(() => ({}))) as Partial<TaskPage> & {
-    error?: string;
-  };
-  if (!res.ok) throw new Error(data.error ?? "Could not load tasks");
-  return {
-    tasks: data.tasks ?? [],
-    page: data.page ?? {
-      limit: PAGE_SIZE,
-      hasMore: false,
-      nextCursor: null,
-      total: data.tasks?.length ?? 0,
-    },
-  };
 }
 
 export default function TasksPage() {

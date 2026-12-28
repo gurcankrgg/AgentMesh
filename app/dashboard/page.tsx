@@ -33,6 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import { DraftError, draftStore } from "@/lib/drafts";
 import { TaskCategorySchema } from "@/lib/types";
+import { createTask } from "@/lib/api/tasks-client";
 import type { TaskCategory, TaskCreateInput } from "@/lib/types";
 
 const CATEGORIES: { value: TaskCategory; label: string; description: string; Icon: React.ComponentType<{ className?: string }> }[] = [
@@ -154,16 +155,7 @@ export default function DashboardPage() {
     const requestKey = requestKeys.current.get(body) ?? nanoid();
     requestKeys.current.set(body, requestKey);
     try {
-      const res = await fetch("/api/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey },
-        body,
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "Request failed");
-      }
-      const { task, cancelToken } = await res.json();
+      const { task, cancelToken } = await createTask({ title, prompt, category }, requestKey);
       if (cancelToken) saveCancelToken(task.id, cancelToken);
       const sync = openTaskSync();
       sync.announce(task.id, task.revision);

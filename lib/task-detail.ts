@@ -3,6 +3,7 @@ import type {
   CoordinationEvent,
   ExecutionResult,
 } from "@/lib/types";
+import { getTaskDetail } from "@/lib/api/tasks-client";
 
 export type TaskDetailSnapshot = {
   task: Task | null;
@@ -56,16 +57,11 @@ function defaultFetchTask(
   taskId: string,
   signal?: AbortSignal
 ): Promise<TaskDetailSnapshot> {
-  return fetch(`/api/tasks/${taskId}`, { cache: "no-store", signal })
-    .then(async (res) => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      return {
-        task: data.task ?? null,
-        events: data.events ?? [],
-        execution: data.execution ?? null,
-      };
-    });
+  return getTaskDetail(taskId, { signal }).then((data) => ({
+    task: data.task ?? null,
+    events: data.events ?? [],
+    execution: data.execution ?? null,
+  }));
 }
 
 export class TaskDetailController {

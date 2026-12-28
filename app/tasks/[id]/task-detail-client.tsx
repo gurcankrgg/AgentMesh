@@ -30,6 +30,11 @@ import { nextTopologyState } from "@/lib/axl/peer-health";
 import { TopologyWidget } from "@/components/topology-widget";
 import { cn, relativeTime } from "@/lib/utils";
 import { applyEvent } from "@/lib/tasks/projection";
+import {
+  cancelTask,
+  parseTaskEventData,
+  TaskApiError,
+} from "@/lib/api/tasks-client";
 import { loadCancelToken } from "@/lib/tasks/cancel-token";
 import { AGENT_MESH } from "@/lib/constants";
 import { resolveCategoryPolicy, STAGE_META } from "@/lib/policy/categories";
@@ -136,14 +141,14 @@ export function TaskDetailClient({
     setCancelling(true);
     setCancelError(null);
     try {
-      const res = await fetch(`/api/tasks/${task.id}/cancel`, {
-        method: "POST",
-        headers: { "X-Cancel-Token": cancelToken },
-      });
       // The new status arrives with the stream and the next poll.
-      if (!res.ok) setCancelError((await res.json()).error ?? "The task could not be cancelled.");
-    } catch {
-      setCancelError("The task could not be cancelled. Check your connection and try again.");
+      await cancelTask(task.id, cancelToken);
+    } catch (err) {
+      setCancelError(
+        err instanceof TaskApiError
+          ? err.message
+          : "The task could not be cancelled. Check your connection and try again."
+      );
     } finally {
       setCancelling(false);
     }
@@ -161,7 +166,7 @@ export function TaskDetailClient({
 
     es.onmessage = (e) => {
       try {
-        const event: CoordinationEvent = JSON.parse(e.data);
+        const event = parseTaskEventData(e.data);
         setLive((previous) => applyEvent(previous, event));
       } catch {
         /* ignore malformed messages */

@@ -34,6 +34,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check task API contract drift
+        run: pnpm contract:check
+
       - name: Run application quality gates
         run: pnpm check
 

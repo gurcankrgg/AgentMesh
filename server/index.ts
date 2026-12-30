@@ -2,20 +2,18 @@ import { admitSettlement, readSettlementPause } from "@/lib/stellar/settlement-p
 import { TaskScheduler } from "./scheduler";
 import { applyEvent } from "@/lib/tasks/projection";
 import { exitOnBadConfig } from "@/lib/config/load-env";
-import { endpointConfig, executionConfig } from "@/lib/config/runtime";
+import { endpointConfig, executionConfig, networkConfig } from "@/lib/config/runtime";
 import express from "express";
 import { pathToFileURL } from "node:url";
 import { installShutdownSignals, ShutdownCoordinator } from "./shutdown";
 import { nanoid } from "nanoid";
-import { Horizon } from "@stellar/stellar-sdk";
 import { SseHub } from "@/lib/events/sse-hub";
 import { eventsToReplay } from "@/lib/events/stream";
 import { sseData } from "@/lib/events/sse";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { selectAgentForSkill, type SkillSelectionRejection } from "@/lib/skills/dispatch";
 import { StellarTestnetClient } from "@/lib/stellar/client";
-import { STELLAR_TESTNET } from "@/lib/stellar/config";
-import { executionTaskPatch, reduceExecution } from "@/lib/stellar/execution-state";
+import { createHorizonServer } from "@/lib/stellar/preflight";
 import type { LookupOutcome } from "@/lib/stellar/reconcile";
 import { refreshExecution, settleWithEvents } from "@/lib/stellar/settlement";
 import { analyzeToken } from "@/agents/research-alpha/skills";
@@ -57,6 +55,7 @@ const scheduler = new TaskScheduler({
   maxWaiting: Number(process.env.MAX_WAITING_TASKS ?? 2),
 });
 const cancellations = createCancellations();
+const refreshes = new Map<string, Promise<LookupOutcome | null>>();
 const activePipelines = new Set<Promise<void>>();
 const openStreams = new Set<express.Response>();
 let shuttingDown = false;
@@ -66,9 +65,6 @@ function closeStreams(): void {
 }
 const streams = new SseHub();
 
-const store = new Map<string, TaskRecord>();
-const sseClients = new Map<string, Set<(data: string) => void>>();
-const refreshes = new Map<string, Promise<LookupOutcome | null>>();
 import { createStageTracker } from "@/lib/tracing/trace";
 const trackStage = createStageTracker();
 
@@ -81,50 +77,6 @@ function emit(event: Omit<CoordinationEvent, "id" | "timestamp">): void {
   };
   const record = store.get(full.taskId);
   if (record) {
-    record.events.push(full);
-    record.task.updatedAt = full.timestamp;
-    updateStatus(record.task, full);
-    record.execution = reduceExecution(record.execution, full);
-  }
-  sseClients.get(full.taskId)?.forEach((send) => send(JSON.stringify(full)));
-}
-
-function updateStatus(task: Task, event: CoordinationEvent): void {
-  Object.assign(task, executionTaskPatch(task, event));
-  switch (event.type) {
-    case "task.submitted":
-      task.status = "submitted";
-      break;
-    case "discovery.completed":
-      if (task.status === "submitted") task.status = "discovering";
-      break;
-    case "skill.invoked":
-      if (task.status === "submitted" || task.status === "discovering") {
-        task.status = "coordinating";
-      }
-      break;
-    case "skill.responded":
-      if (event.skill === "score_risk" && event.data) {
-        const data = event.data as Record<string, unknown>;
-        task.riskScore = data.risk_score as number | undefined;
-        task.riskDecision =
-          data.decision === "approved" || data.decision === "rejected"
-            ? data.decision
-            : undefined;
-        if (data.rationale) task.finalSummary = String(data.rationale);
-      }
-      break;
-    case "audit.recorded":
-      task.auditKey = (event.data?.auditKey as string | undefined) ??
-        event.payloadPreview?.split(" ")[0];
-      break;
-    case "task.completed":
-      task.status = "execution-complete";
-      break;
-  }
-
-  if (event.fromAgent && !task.participants.includes(event.fromAgent)) {
-    task.participants.push(event.fromAgent);
     const next = applyEvent(record, full);
     if (next === record) return;
     // Keep the original task reference held by the idempotency reservation.
@@ -183,32 +135,6 @@ app.get("/tasks/:id", (req, res) => {
   return res.json(record);
 });
 
-/* Read-only: looks up the original transaction hash and never submits. */
-app.post("/tasks/:id/refresh", async (req, res) => {
-  const { id } = req.params;
-  const record = store.get(id);
-  if (!record) return res.status(404).json({ error: "not_found" });
-
-  // Concurrent refreshes share one lookup so that a result is recorded once.
-  let refresh = refreshes.get(id);
-  if (!refresh && record.execution) {
-    refresh = refreshExecution(
-      new Horizon.Server(STELLAR_TESTNET.horizonUrl),
-      record.execution,
-      EXECUTOR,
-      emit
-    ).finally(() => refreshes.delete(id));
-    refreshes.set(id, refresh);
-  }
-  const outcome = (await refresh) ?? null;
-  return res.json({ ...record, outcome });
-});
-
-app.post("/tasks", (req, res) => {
-  const parsed = TaskCreateInputSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: "invalid_input", issues: parsed.error.issues });
-  }
 app.post(
   "/tasks",
   (_req, res, next) => {
@@ -249,6 +175,30 @@ app.post(
     },
   })
 );
+
+/* Read-only: looks up the original transaction hash and never submits. */
+app.post("/tasks/:id/refresh", async (req, res) => {
+  const { id } = req.params;
+  const record = store.get(id);
+  if (!record) return res.status(404).json({ error: "not_found" });
+
+  // Concurrent refreshes share one lookup so that a result is recorded once.
+  let refresh = refreshes.get(id);
+  if (!refresh && record.execution) {
+    const { stages, summary } = planTaskStages(record.task.category, "approved");
+    refresh = refreshExecution(
+      createHorizonServer(networkConfig(process.env).horizonUrl),
+      record.execution,
+      EXECUTOR,
+      emit,
+      { completion: { stages, summary } }
+    ).finally(() => refreshes.delete(id));
+    refreshes.set(id, refresh);
+  }
+  const outcome = (await refresh) ?? null;
+  if (outcome?.status === "confirmed") record.submissionState = "confirmed";
+  return res.json({ ...record, outcome });
+});
 
 app.get("/stream/:taskId", (req, res) => {
   if (shuttingDown) {
@@ -564,20 +514,6 @@ async function settle(
   });
 
   try {
-    const client = new StellarTestnetClient(
-      process.env.STELLAR_EXECUTOR_SECRET ?? "",
-      process.env.STELLAR_HORIZON_URL
-    );
-    await settleWithEvents(
-      client,
-      {
-        taskId,
-        destination: process.env.STELLAR_EXECUTION_DESTINATION ?? "",
-        amountXlm: process.env.STELLAR_EXECUTION_AMOUNT_XLM ?? "0.0000001",
-        participants: [researcher.name, evaluator.name, executor.name],
-        riskScore: risk.risk_score as number | undefined,
-        riskDecision: "approved",
-        outcome: "Agent risk policy approved Stellar Testnet settlement",
     if (shuttingDown) {
       emit({
         taskId,
@@ -590,75 +526,30 @@ async function settle(
     }
     const settings = executionConfig(process.env);
     const client = new StellarTestnetClient(settings.secret, settings.horizonUrl);
-    const result = await client.settleAndRecordAudit({
-      taskId,
-      destination: settings.destination,
-      amountXlm: settings.amountXlm,
-      participants,
-      riskScore,
-      riskDecision: "approved",
-      outcome: "Agent risk policy approved Stellar Testnet settlement",
-      shouldSubmit: () => !shuttingDown,
-      onSubmissionStarted: (txHash) => {
-        const record = store.get(taskId);
-        if (!record) return;
-        record.submissionState = "submission_started";
-        record.submissionTxHash = txHash;
-        record.task.executionTxHash = txHash;
-      },
-    });
-    const record = store.get(taskId);
-    if (record) record.submissionState = "confirmed";
-    if (record) record.submissionTxHash = result.txHash;
-    emit({
-      taskId,
-      type: "execution.confirmed",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `tx ${result.txHash.slice(0, 14)}… confirmed in ledger ${result.ledger}`,
-      data: {
-        operationId: result.operationId,
-        txHash: result.txHash,
-        ledger: result.ledger,
-        feeCharged: result.feeCharged,
-        auditArtifact: result.auditArtifact,
-        auditKey: result.auditKey,
-        sourceAccount: result.sourceAccount,
-        destinationAccount: result.destinationAccount,
-        amountXlm: result.amountXlm,
+    const status = await settleWithEvents(
+      client,
+      {
+        taskId,
+        destination: settings.destination,
+        amountXlm: settings.amountXlm,
         participants,
-        logs: [
-          `payment ${result.amountXlm} XLM`,
-          `audit key ${result.auditKey}`,
-          `ledger ${result.ledger}`,
-        ],
-      },
-    });
-    emit({
-      taskId,
-      type: "audit.recorded",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `${result.auditKey} recorded with SHA-256 digest`,
-      data: { auditKey: result.auditKey, txHash: result.txHash },
-    });
-    emit({
-      taskId,
-      type: "task.completed",
-      layer: "system",
-      payloadPreview: "Stellar Testnet execution pipeline complete",
-      data: {
-        outcome: "settled",
-        settlement: "submitted",
-        stages: plan.stages,
-        summary: plan.summary,
-        auditKey: result.auditKey,
-        txHash: result.txHash,
-        ledger: result.ledger,
+        riskScore,
+        riskDecision: "approved",
+        outcome: "Agent risk policy approved Stellar Testnet settlement",
+        shouldSubmit: () => !shuttingDown,
+        onSubmissionStarted: ({ txHash }) => {
+          const record = store.get(taskId);
+          if (!record) return;
+          record.submissionState = "submission_started";
+          record.submissionTxHash = txHash;
+        },
       },
       EXECUTOR,
-      emit
+      emit,
+      { stages: plan.stages, summary: plan.summary }
     );
+    const record = store.get(taskId);
+    if (record && status === "confirmed") record.submissionState = "confirmed";
   } catch (error) {
     emit({
       taskId,

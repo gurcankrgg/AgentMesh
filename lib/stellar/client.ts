@@ -14,16 +14,17 @@ import { createAuditArtifact, encodeAuditPayload } from "./audit";
 import { auditEntryNames, sanitizeTaskId, taskAuditNamespace } from "./audit";
 import { STELLAR_TESTNET } from "./config";
 import {
+  createHorizonServer,
+  PreflightError,
+  preflightSettlement,
+} from "./preflight";
+import {
   DEFAULT_LOOKUP_BUDGET,
   definitiveRejection,
   lookupTransaction,
   SettlementRejectedError,
   type LookupBudget,
 } from "./reconcile";
-  createHorizonServer,
-  PreflightError,
-  preflightSettlement,
-} from "./preflight";
 
 export { sanitizeTaskId, taskAuditNamespace };
 
@@ -38,15 +39,14 @@ export type SettlementRequest = {
   riskDecision: "approved" | "rejected";
   outcome: string;
   shouldSubmit?: () => boolean;
-  onSubmissionStarted?: (txHash: string) => void;
+  /** Awaited before the single submission. If it throws, nothing is submitted. */
+  onSubmissionStarted?: (signed: SignedSettlement) => void | Promise<void>;
 };
 
 /** Known as soon as the transaction is signed, before it is submitted. */
 export type SignedSettlement = {
   operationId: string;
   txHash: string;
-  ledger: number;
-  feeCharged: string;
   auditArtifact: AuditArtifact;
   auditKey: string;
   sourceAccount: string;
@@ -59,34 +59,37 @@ export type SettlementResult = SignedSettlement &
     | { status: "confirmed"; ledger: number; feeCharged: string }
     | { status: "unresolved"; reason: string }
   );
+
 /** The Horizon calls a settlement makes. */
 export type SettlementServer = Horizon.Server;
 
 /** A transaction is invalid after this long, so an unanswered one can no longer apply. */
 const TRANSACTION_TIMEOUT_SECONDS = 60;
-/** Longest one Horizon call may hold the account queue. */
+/** Longest the submission may hold the account queue before its hash is looked up. */
 export const HORIZON_DEADLINE_MS = 90_000;
 
 export class StellarTestnetClient {
   private readonly server: SettlementServer;
   private readonly deadlineMs: number;
+  private readonly lookupBudget: LookupBudget;
   private readonly signer: Keypair;
 
   constructor(
     secret: string,
-    horizonUrl = STELLAR_TESTNET.horizonUrl,
-    private readonly lookupBudget: LookupBudget = DEFAULT_LOOKUP_BUDGET,
-    server?: Horizon.Server
     horizonUrl: string | Horizon.Server = STELLAR_TESTNET.horizonUrl,
-    { server, deadlineMs = HORIZON_DEADLINE_MS }: { server?: SettlementServer; deadlineMs?: number } = {}
+    {
+      server,
+      deadlineMs = HORIZON_DEADLINE_MS,
+      lookupBudget = DEFAULT_LOOKUP_BUDGET,
+    }: { server?: SettlementServer; deadlineMs?: number; lookupBudget?: LookupBudget } = {}
   ) {
     if (!secret) {
       throw new Error("STELLAR_EXECUTOR_SECRET is required for testnet execution");
     }
     this.signer = Keypair.fromSecret(secret);
-    this.server = server ?? new Horizon.Server(horizonUrl);
     this.server = server ?? (typeof horizonUrl === "string" ? createHorizonServer(horizonUrl) : horizonUrl);
     this.deadlineMs = deadlineMs;
+    this.lookupBudget = lookupBudget;
   }
 
   get publicKey(): string {
@@ -94,22 +97,14 @@ export class StellarTestnetClient {
   }
 
   /**
-   * Signs and submits exactly one transaction. `onSigned` runs before submission
-   * so the caller can retain the hash. An ambiguous response is followed only by
-   * read-only lookups of that hash. Throws SettlementRejectedError when Horizon
-   * proves the transaction failed.
+   * Signs and submits exactly one transaction. If the answer is lost or unclear,
+   * only its original hash is looked up; an outcome that stays unknown is returned
+   * as `unresolved`. Throws SettlementRejectedError when Horizon proves failure.
    */
-  async settleAndRecordAudit(
-    request: SettlementRequest,
-    onSigned?: (signed: SignedSettlement) => void | Promise<void>
-  ): Promise<SettlementResult> {
-    if (!StrKey.isValidEd25519PublicKey(request.destination)) {
-      throw new Error("STELLAR_EXECUTION_DESTINATION must be a valid G... account");
-    }
   async settleAndRecordAudit(request: SettlementRequest): Promise<SettlementResult> {
     assertSettlementAllowed();
-    // Held from reading the sequence until Horizon answers, so two tasks never
-    // build on the same sequence number. Other source accounts do not wait.
+    // Held from reading the sequence until the outcome is known or the lookup
+    // budget is spent, so two tasks never build on the same sequence number. Other source accounts do not wait.
     return withAccountLock(this.publicKey, () => this.submitSettlement(request));
   }
 
@@ -164,40 +159,27 @@ export class StellarTestnetClient {
 
     assertSettlementAllowed();
     transaction.sign(this.signer);
-    const signed: SignedSettlement = {
-      operationId: auditKey,
-      txHash: Buffer.from(transaction.hash()).toString("hex"),
     if (request.shouldSubmit && !request.shouldSubmit()) {
       throw new Error("Stellar submission cancelled before submission");
     }
-    const txHash = Buffer.from(transaction.hash()).toString("hex");
-    request.onSubmissionStarted?.(txHash);
-    // Submitted once. If the answer is lost the outcome is unknown, so it is
-    // reported with its hash and never sent again from here.
-    const result = await withDeadline(
-      this.server.submitTransaction(transaction),
-      this.deadlineMs,
-      `submitting transaction ${Buffer.from(transaction.hash()).toString("hex")}; check it before retrying`
-    );
-    if (!result.successful) {
-      throw new Error(`Stellar transaction ${result.hash} was not successful`);
-    }
-
-    return {
+    const signed: SignedSettlement = {
       operationId: auditKey,
+      txHash: Buffer.from(transaction.hash()).toString("hex"),
       auditArtifact,
-      txHash: result.hash,
-      ledger: result.ledger,
-      feeCharged: transaction.fee,
       auditKey,
       sourceAccount: this.publicKey,
       destinationAccount: request.destination,
       amountXlm: request.amountXlm,
     };
-    await onSigned?.(signed);
+    await request.onSubmissionStarted?.(signed);
 
+    // Submitted once and never sent again from here.
     try {
-      const result = await this.server.submitTransaction(transaction);
+      const result = await withDeadline(
+        this.server.submitTransaction(transaction),
+        this.deadlineMs,
+        `submitting transaction ${signed.txHash}`
+      );
       if (result.hash === signed.txHash && result.successful === true) {
         return {
           ...signed,
@@ -212,11 +194,7 @@ export class StellarTestnetClient {
       if (reason) throw new SettlementRejectedError(signed.txHash, reason);
     }
 
-    const outcome = await lookupTransaction(
-      this.server,
-      signed.txHash,
-      this.lookupBudget
-    );
+    const outcome = await lookupTransaction(this.server, signed.txHash, this.lookupBudget);
     if (outcome.status === "rejected") {
       throw new SettlementRejectedError(signed.txHash, outcome.reason);
     }

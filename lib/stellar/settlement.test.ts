@@ -4,10 +4,10 @@ import type { AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import { Horizon, Keypair, Networks, TransactionBuilder } from "@stellar/stellar-sdk";
 import { StellarTestnetClient } from "./client";
-import { executionTaskPatch, reduceExecution } from "./execution-state";
 import type { LookupBudget } from "./reconcile";
 import { refreshExecution, settleWithEvents } from "./settlement";
-import type { CoordinationEvent, ExecutionResult, Task } from "@/lib/types";
+import { applyEvent, type TaskSnapshot } from "@/lib/tasks/projection";
+import type { CoordinationEvent } from "@/lib/types";
 
 /*
  * The real Stellar SDK runs against a scripted Horizon on localhost, so its own
@@ -20,7 +20,7 @@ type Reply =
   | ((txHash: string) => { status: number; body: Record<string, unknown> });
 
 const BUDGET: LookupBudget = { attempts: 4, intervalMs: 1, requestTimeoutMs: 150 };
-const SIGNER = Keypair.random();
+const SUBMIT_DEADLINE_MS = 200;
 const DESTINATION = Keypair.random().publicKey();
 const NOT_FOUND: Reply = { status: 404, body: { title: "Resource Missing" } };
 const TIMEOUT: Reply = { status: 504, body: { title: "Timeout" } };
@@ -40,6 +40,8 @@ const included =
   });
 
 async function scenario(t: TestContext, submit: Reply, lookups: Reply[]) {
+  // A new account each time, so scenarios never share a queue.
+  const signer = Keypair.random();
   const submitted: string[] = [];
   const lookedUp: string[] = [];
 
@@ -68,18 +70,32 @@ async function scenario(t: TestContext, submit: Reply, lookups: Reply[]) {
       lookedUp.push(hash);
       return respond(res, lookups.shift() ?? NOT_FOUND, hash);
     }
-    if (path === "/fee_stats" || path === "/ledgers") {
+    if (path === "/ledgers") {
       return respond(res, {
         status: 200,
-        body: {
-          last_ledger_base_fee: "100",
-          _embedded: { records: [{ base_fee_in_stroops: 100 }] },
-        },
+        body: { _links: {}, _embedded: { records: [{ base_reserve_in_stroops: 5_000_000 }] } },
       }, "");
     }
+    // Everything else is a preflight read.
+    const account = path.startsWith("/accounts/") ? path.split("/")[2] : undefined;
     return respond(res, {
       status: 200,
-      body: { id: SIGNER.publicKey(), account_id: SIGNER.publicKey(), sequence: "1" },
+      body: account
+        ? {
+            id: account,
+            account_id: account,
+            sequence: "1",
+            balances: [{ asset_type: "native", balance: "100.0000000", selling_liabilities: "0.0000000" }],
+            subentry_count: 0,
+            num_sponsoring: 0,
+            num_sponsored: 0,
+            data_attr: {},
+            data: {},
+          }
+        : {
+            network_passphrase: Networks.TESTNET,
+            last_ledger_base_fee: "100",
+          },
     }, "");
   });
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
@@ -90,12 +106,26 @@ async function scenario(t: TestContext, submit: Reply, lookups: Reply[]) {
 
   const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
   const server = new Horizon.Server(url, { allowHttp: true });
-  const client = new StellarTestnetClient(SIGNER.secret(), undefined, BUDGET, server);
+  const client = new StellarTestnetClient(signer.secret(), undefined, {
+    server,
+    deadlineMs: SUBMIT_DEADLINE_MS,
+    lookupBudget: BUDGET,
+  });
 
   const events: CoordinationEvent[] = [];
-  const state = {
-    execution: null as ExecutionResult | null,
-    task: { id: "task-35", status: "execution-pending" } as Task,
+  const state: TaskSnapshot = {
+    execution: null,
+    events: [],
+    task: {
+      id: "task-35",
+      title: "Settle",
+      prompt: "Settle the approved request",
+      category: "execution-request",
+      status: "execution-pending",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      participants: [],
+    },
   };
   const emit = (event: Omit<CoordinationEvent, "id" | "timestamp">) => {
     if (event.type === "execution.signed") {
@@ -103,8 +133,7 @@ async function scenario(t: TestContext, submit: Reply, lookups: Reply[]) {
     }
     const full = { ...event, id: String(events.length), timestamp: new Date().toISOString() };
     events.push(full);
-    state.execution = reduceExecution(state.execution, full);
-    Object.assign(state.task, executionTaskPatch(state.task, full));
+    Object.assign(state, applyEvent(state, full));
   };
 
   const request = {
@@ -118,6 +147,8 @@ async function scenario(t: TestContext, submit: Reply, lookups: Reply[]) {
   };
   return {
     client,
+    server,
+    emit,
     request,
     state,
     submitted,
@@ -125,7 +156,7 @@ async function scenario(t: TestContext, submit: Reply, lookups: Reply[]) {
     lookups,
     types: () => events.map((event) => event.type),
     settle: () => settleWithEvents(client, request, "execution-node", emit),
-    refresh: () => refreshExecution(server, state.execution!, "execution-node", emit, BUDGET),
+    refresh: () => refreshExecution(server, state.execution!, "execution-node", emit, { budget: BUDGET }),
   };
 }
 
@@ -258,10 +289,63 @@ test("a manual refresh can prove rejection", async (t) => {
 test("nothing is submitted when the hash cannot be retained", async (t) => {
   const s = await scenario(t, included(true), []);
   await assert.rejects(
-    s.client.settleAndRecordAudit(s.request, () => {
-      throw new Error("store unavailable");
+    s.client.settleAndRecordAudit({
+      ...s.request,
+      onSubmissionStarted: () => {
+        throw new Error("store unavailable");
+      },
     }),
     /store unavailable/
   );
   assert.equal(s.submitted.length, 0);
+});
+
+test("a submission that never resolves stays pending and keeps its hash and artifact", async (t) => {
+  const s = await scenario(t, included(true), []);
+  // Not even a connection error: the promise is simply never settled.
+  let submissions = 0;
+  s.server.submitTransaction = (() => {
+    submissions += 1;
+    return new Promise(() => {});
+  }) as typeof s.server.submitTransaction;
+
+  await s.settle();
+  assert.equal(submissions, 1);
+  assert.equal(s.lookedUp.length, BUDGET.attempts, "the lookup starts after the deadline");
+  assert.deepEqual(s.types(), ["execution.signed", "execution.unresolved"]);
+  assert.equal(s.state.task.status, "confirmation-pending");
+  const pending = s.state.execution;
+  assert.equal(pending?.status, "confirmation-pending");
+  assert.match(pending?.txHash ?? "", /^[0-9a-f]{64}$/);
+  assert.ok(pending?.auditArtifact);
+
+  s.lookups.push(included(true));
+  assert.equal((await s.refresh())?.status, "confirmed");
+  const settled = s.state.execution;
+  assert.equal(settled?.status, "succeeded");
+  assert.equal(s.state.task.status, "execution-complete");
+  for (const field of [
+    "txHash", "auditArtifact", "auditKey", "operationId", "sourceAccount",
+    "destinationAccount", "amountXlm", "participants", "startedAt",
+  ] as const) {
+    assert.deepEqual(settled?.[field], pending?.[field], `${field} survives the refresh`);
+  }
+  assert.equal(submissions, 1, "a refresh never submits");
+  assert.ok(s.lookedUp.every((hash) => hash === pending?.txHash), "only the original hash is read");
+});
+
+test("a late confirmation found after the deadline settles without a refresh", async (t) => {
+  const s = await scenario(t, "hang", [NOT_FOUND, included(true)]);
+  await s.settle();
+  assertOneSubmission(s);
+  assert.deepEqual(s.types(), CONFIRMED);
+  assert.ok(s.state.execution?.auditArtifact);
+});
+
+test("a failure without the hash does not resolve a pending payment", async (t) => {
+  const s = await scenario(t, TIMEOUT, []);
+  await s.settle();
+  s.emit({ taskId: "task-35", type: "execution.failed", layer: "system" });
+  assert.equal(s.state.task.status, "confirmation-pending");
+  assert.equal(s.state.execution?.status, "confirmation-pending");
 });

@@ -31,6 +31,30 @@ export function isTerminal(status: Task["status"]): boolean {
 const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
 const num = (value: unknown) => (typeof value === "number" ? value : undefined);
 
+const isResolved = (execution: ExecutionResult | null) =>
+  execution?.status === "succeeded" || execution?.status === "failed";
+
+/** The receipt fields an event carries, keeping the start time and artifact already known. */
+function readReceipt(event: CoordinationEvent, previous: ExecutionResult | null): ExecutionResult {
+  const data: Record<string, unknown> = event.data ?? {};
+  const known = previous?.txHash === text(data.txHash) ? previous : null;
+  return {
+    ...(known?.auditArtifact ? { auditArtifact: known.auditArtifact } : {}),
+    ...receiptFromEvent(event),
+    operationId: text(data.operationId) ?? "stellar-payment",
+    txHash: text(data.txHash),
+    ledger: num(data.ledger),
+    feeCharged: text(data.feeCharged),
+    auditKey: text(data.auditKey),
+    sourceAccount: text(data.sourceAccount),
+    destinationAccount: text(data.destinationAccount),
+    amountXlm: text(data.amountXlm),
+    participants: Array.isArray(data.participants) ? data.participants.map(String) : undefined,
+    logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
+    startedAt: known?.startedAt ?? event.timestamp,
+  };
+}
+
 /** Returns a new snapshot. A repeated event id, or another task's event, changes nothing. */
 export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): TaskSnapshot {
   if (event.taskId !== snapshot.task.id || snapshot.events.some((seen) => seen.id === event.id)) {
@@ -61,6 +85,21 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
     case "execution.requested":
       if (!ended) task.status = "execution-pending";
       break;
+    case "execution.signed":
+    case "execution.unresolved": {
+      const txHash = text(data.txHash);
+      // A settled receipt is final, and the first signed hash identifies the payment.
+      if (!txHash || isResolved(execution) || (execution?.txHash && execution.txHash !== txHash)) break;
+      const pending = event.type === "execution.unresolved";
+      if (pending && !ended) task.status = "confirmation-pending";
+      task.executionTxHash = txHash;
+      execution = {
+        ...readReceipt(event, execution),
+        status: pending ? "confirmation-pending" : "running",
+      };
+      delete execution.completedAt;
+      break;
+    }
     case "execution.confirmed": {
       const txHash = text(data.txHash);
       // A transaction hash is proof of settlement, so it also outranks an earlier
@@ -72,33 +111,28 @@ export function applyEvent(snapshot: TaskSnapshot, event: CoordinationEvent): Ta
       if (txHash) {
         task.executionTxHash = txHash;
         task.executionLedger = num(data.ledger);
-        execution = {
-          ...receiptFromEvent(event),
-          taskId: task.id,
-          operationId: text(data.operationId) ?? "stellar-payment",
-          txHash,
-          ledger: num(data.ledger),
-          feeCharged: text(data.feeCharged),
-          auditKey: text(data.auditKey),
-          sourceAccount: text(data.sourceAccount),
-          destinationAccount: text(data.destinationAccount),
-          amountXlm: text(data.amountXlm),
-          participants: Array.isArray(data.participants) ? data.participants.map(String) : undefined,
-          status: "succeeded",
-          logs: Array.isArray(data.logs) ? data.logs.map(String) : [],
-          chain: "stellar-testnet",
-          startedAt: event.timestamp,
-          completedAt: event.timestamp,
-        };
+        execution = readReceipt(event, execution);
       }
       break;
     }
-    case "execution.failed":
-      if (!ended) {
+    case "execution.failed": {
+      const txHash = text(data.txHash);
+      const provesRejection = Boolean(txHash) && execution?.txHash === txHash;
+      if (execution && provesRejection && !isResolved(execution)) {
+        execution = {
+          ...execution,
+          status: "failed",
+          completedAt: event.timestamp,
+          errorMessage: text(data.reason),
+        };
+      }
+      // Without the hash, a failure says nothing about a payment awaiting confirmation.
+      if (!ended && (task.status !== "confirmation-pending" || provesRejection)) {
         task.status = "failed";
         if (text(data.reason)) task.failureReason = text(data.reason);
       }
       break;
+    }
     case "task.cancelled":
       if (!ended) task.status = "cancelled";
       break;

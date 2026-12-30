@@ -84,6 +84,8 @@ export class AgentRunner {
       await fetch(`${appUrl}/api/events`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        // Settlement waits for its signed event, so this must not hang.
+        signal: AbortSignal.timeout(5_000),
         body: JSON.stringify({
           ...event,
           id: nanoid(),

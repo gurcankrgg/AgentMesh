@@ -16,7 +16,25 @@ import type { CoordinationEvent, ExecutionResult } from "@/lib/types";
 type NewEvent = Omit<CoordinationEvent, "id" | "timestamp">;
 export type EmitEvent = (event: NewEvent) => void | Promise<void>;
 
-type Receipt = { operationId: string; txHash: string; logs: string[] };
+/** What every execution event carries, so a receipt survives a late confirmation. */
+type Receipt = Pick<
+  ExecutionResult,
+  | "operationId"
+  | "auditArtifact"
+  | "auditKey"
+  | "sourceAccount"
+  | "destinationAccount"
+  | "amountXlm"
+  | "participants"
+  | "logs"
+> & { txHash: string };
+
+/** Extra `task.completed` data, such as the stages and summary of the task's policy. */
+export type CompletionData = Record<string, unknown>;
+
+const DEFAULT_COMPLETION: CompletionData = {
+  summary: "Approved execution settled on Stellar Testnet with an atomic audit record.",
+};
 
 /**
  * Settles once and reports the result as events. The hash is published before
@@ -26,33 +44,39 @@ export async function settleWithEvents(
   client: Pick<StellarTestnetClient, "settleAndRecordAudit">,
   request: SettlementRequest,
   fromAgent: string,
-  emit: EmitEvent
-): Promise<void> {
-  const { taskId } = request;
+  emit: EmitEvent,
+  completion: CompletionData = DEFAULT_COMPLETION
+): Promise<"confirmed" | "unresolved" | "failed"> {
+  const { taskId, participants } = request;
   let receipt: Receipt | undefined;
   let result: SettlementResult;
   try {
-    result = await client.settleAndRecordAudit(request, async (signed) => {
-      receipt = toReceipt(signed);
-      await emit({
-        taskId,
-        type: "execution.signed",
-        fromAgent,
-        layer: "stellar",
-        payloadPreview: `tx ${signed.txHash.slice(0, 14)}… signed; submitting once`,
-        data: receipt,
-      });
+    result = await client.settleAndRecordAudit({
+      ...request,
+      onSubmissionStarted: async (signed) => {
+        await request.onSubmissionStarted?.(signed);
+        receipt = toReceipt(signed, participants);
+        await emit({
+          taskId,
+          type: "execution.signed",
+          fromAgent,
+          layer: "stellar",
+          payloadPreview: `tx ${signed.txHash.slice(0, 14)}… signed; submitting once`,
+          data: receipt,
+        });
+      },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Stellar execution failed";
     await emitFailed(taskId, receipt, message, fromAgent, emit);
-    return;
+    return "failed";
   }
 
   // Outside the try block: an error while publishing is not a payment failure.
+  receipt = toReceipt(result, participants);
   if (result.status === "confirmed") {
-    await emitConfirmed(taskId, toReceipt(result), result, fromAgent, emit);
-    return;
+    await emitConfirmed(taskId, receipt, result, fromAgent, emit, completion);
+    return "confirmed";
   }
   await emit({
     taskId,
@@ -60,8 +84,9 @@ export async function settleWithEvents(
     fromAgent,
     layer: "stellar",
     payloadPreview: `tx ${result.txHash.slice(0, 14)}… is awaiting confirmation: ${result.reason}`,
-    data: toReceipt(result),
+    data: receipt,
   });
+  return "unresolved";
 }
 
 /**
@@ -73,15 +98,28 @@ export async function refreshExecution(
   execution: ExecutionResult,
   fromAgent: string,
   emit: EmitEvent,
-  budget: LookupBudget = REFRESH_LOOKUP_BUDGET
+  {
+    budget = REFRESH_LOOKUP_BUDGET,
+    completion = DEFAULT_COMPLETION,
+  }: { budget?: LookupBudget; completion?: CompletionData } = {}
 ): Promise<LookupOutcome | null> {
-  if (execution.status !== "confirmation-pending" || !execution.txHash) return null;
+  const { taskId, txHash } = execution;
+  if (execution.status !== "confirmation-pending" || !txHash) return null;
 
-  const { taskId, operationId, txHash, logs } = execution;
-  const receipt = { operationId, txHash, logs };
+  const receipt: Receipt = {
+    operationId: execution.operationId,
+    txHash,
+    auditArtifact: execution.auditArtifact,
+    auditKey: execution.auditKey,
+    sourceAccount: execution.sourceAccount,
+    destinationAccount: execution.destinationAccount,
+    amountXlm: execution.amountXlm,
+    participants: execution.participants,
+    logs: execution.logs,
+  };
   const outcome = await lookupTransaction(server, txHash, budget);
   if (outcome.status === "confirmed") {
-    await emitConfirmed(taskId, receipt, outcome, fromAgent, emit);
+    await emitConfirmed(taskId, receipt, outcome, fromAgent, emit, completion);
   } else if (outcome.status === "rejected") {
     await emitFailed(
       taskId,
@@ -94,10 +132,16 @@ export async function refreshExecution(
   return outcome;
 }
 
-function toReceipt(signed: SignedSettlement): Receipt {
+function toReceipt(signed: SignedSettlement, participants: string[]): Receipt {
   return {
     operationId: signed.operationId,
     txHash: signed.txHash,
+    auditArtifact: signed.auditArtifact,
+    auditKey: signed.auditKey,
+    sourceAccount: signed.sourceAccount,
+    destinationAccount: signed.destinationAccount,
+    amountXlm: signed.amountXlm,
+    participants,
     logs: [
       `source ${signed.sourceAccount}`,
       `destination ${signed.destinationAccount}`,
@@ -112,9 +156,11 @@ async function emitConfirmed(
   receipt: Receipt,
   { ledger, feeCharged }: { ledger: number; feeCharged: string },
   fromAgent: string,
-  emit: EmitEvent
+  emit: EmitEvent,
+  completion: CompletionData
 ): Promise<void> {
   const { operationId, txHash } = receipt;
+  const auditKey = receipt.auditKey ?? operationId;
   await emit({
     taskId,
     type: "execution.confirmed",
@@ -122,8 +168,7 @@ async function emitConfirmed(
     layer: "stellar",
     payloadPreview: `tx ${txHash.slice(0, 14)}… confirmed in ledger ${ledger}`,
     data: {
-      operationId,
-      txHash,
+      ...receipt,
       ledger,
       feeCharged,
       status: "succeeded",
@@ -135,15 +180,23 @@ async function emitConfirmed(
     type: "audit.recorded",
     fromAgent,
     layer: "stellar",
-    payloadPreview: `${operationId} recorded with SHA-256 digest`,
-    data: { auditKey: operationId, txHash },
+    payloadPreview: `${auditKey} recorded with SHA-256 digest`,
+    data: { auditKey, txHash },
   });
   await emit({
     taskId,
     type: "task.completed",
     layer: "system",
     payloadPreview: "Stellar Testnet execution pipeline complete",
-    data: { auditKey: operationId, operationId, txHash, ledger },
+    data: {
+      ...completion,
+      outcome: "settled",
+      settlement: "submitted",
+      auditKey,
+      operationId,
+      txHash,
+      ledger,
+    },
   });
 }
 
@@ -160,6 +213,6 @@ async function emitFailed(
     fromAgent,
     layer: "stellar",
     payloadPreview: message,
-    data: receipt,
+    data: { ...receipt, reason: message },
   });
 }

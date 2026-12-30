@@ -146,8 +146,9 @@ export class TaskDetailController {
       discovering: 1,
       coordinating: 2,
       "execution-pending": 3,
-      "execution-complete": 4,
-      failed: 4,
+      "confirmation-pending": 4,
+      "execution-complete": 5,
+      failed: 5,
     };
     return status ? (order[status] ?? 0) : -1;
   }
@@ -258,6 +259,7 @@ export class TaskDetailController {
         if (d.rationale) nextTask.finalSummary = d.rationale as string;
       }
       if (event.type === "execution.requested") nextTask.status = "execution-pending";
+      if (event.type === "execution.unresolved") nextTask.status = "confirmation-pending";
       if (event.type === "execution.confirmed") {
         nextTask.status = "execution-complete";
         const d = event.data as Record<string, unknown> | undefined;
@@ -509,6 +511,7 @@ export function applyTaskStreamEvent(
     )
       nextTask.status = "coordinating";
     if (event.type === "execution.requested") nextTask.status = "execution-pending";
+    if (event.type === "execution.unresolved") nextTask.status = "confirmation-pending";
     if (event.type === "execution.confirmed") {
       nextTask.status = "execution-complete";
       const d = event.data as Record<string, unknown> | undefined;

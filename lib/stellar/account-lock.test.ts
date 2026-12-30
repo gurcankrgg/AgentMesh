@@ -80,7 +80,7 @@ test("another account does not wait in the queue", async () => {
   assert.deepEqual(horizon.submitted.map((t) => t.sequence), ["101", "101"]);
 });
 
-test("an unanswered submission is sent once, reported with its hash and releases the queue", async () => {
+test("an unanswered submission is sent once, stays unresolved with its hash and releases the queue", async () => {
   const horizon = fakeHorizon();
   let calls = 0;
   const real = horizon.server.submitTransaction.bind(horizon.server);
@@ -88,15 +88,20 @@ test("an unanswered submission is sent once, reported with its hash and releases
     calls += 1;
     return calls === 1 ? new Promise(() => {}) : real(transaction);
   }) as SettlementServer["submitTransaction"];
-  const client = new StellarTestnetClient(Keypair.random().secret(), undefined, { server: horizon.server, deadlineMs: 50 });
+  const client = new StellarTestnetClient(Keypair.random().secret(), undefined, {
+    server: horizon.server,
+    deadlineMs: 50,
+    lookupBudget: { attempts: 1, intervalMs: 0, requestTimeoutMs: 50 },
+  });
 
   const [lost, next] = await Promise.allSettled([
     client.settleAndRecordAudit(request("lost")),
     client.settleAndRecordAudit(request("next")),
   ]);
 
-  assert.equal(lost.status, "rejected");
-  assert.match(String((lost as PromiseRejectedResult).reason), /transaction [0-9a-f]{64}; check it before retrying/);
+  assert.ok(lost.status === "fulfilled");
+  assert.equal(lost.value.status, "unresolved");
+  assert.match(lost.value.txHash, /^[0-9a-f]{64}$/);
   assert.equal(next.status, "fulfilled");
   assert.equal(calls, 2);
 });

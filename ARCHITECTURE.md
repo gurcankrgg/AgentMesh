@@ -142,11 +142,10 @@ and refuses new model calls once `LLM_MAX_REQUESTS_PER_TASK` or
 - Missing or invalid signing configuration fails before submission.
 - The signed transaction hash is published in an `execution.signed` event before the single submission.
 - A Horizon rejection with result codes, or a transaction included as failed, produces an `execution.failed` event.
-- A timeout, dropped connection, 5xx, 429, or unrecognized response is ambiguous. The client then looks up the original hash up to 8 times, 3 seconds apart, with a 5-second limit per read.
+- The submission has a 90-second deadline. A missed deadline, dropped connection, 5xx, 429, or unrecognized response is ambiguous. The client keeps the account queue and looks up the original hash up to 8 times, 3 seconds apart, with a 5-second limit per read.
 - If that budget expires, an `execution.unresolved` event moves the task and its receipt to `confirmation-pending`. A missing record or failed read is never reported as a rejection.
 - `POST /tasks/:id/refresh` performs one more read of the same hash. Recovery never rebuilds, re-signs, or resubmits a transaction.
 - A settlement preflight failure (malformed amount, missing account, insufficient funds, or unavailable Horizon) produces an `execution.failed` event before signing. See the [runbook](./STELLAR_TESTNET.md#preflight-a-settlement) for its assumptions.
-- Horizon rejection produces an `execution.failed` event.
 - A rejected risk decision completes without a payment transaction.
 - A repeated `POST /tasks` with the same `Idempotency-Key` and payload returns the original task; a changed payload returns `409`. Neither starts a pipeline. Keys are held in memory and clear on restart. See [Idempotent task submission](./README.md#idempotent-task-submission).
 

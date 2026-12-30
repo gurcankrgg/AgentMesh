@@ -1,4 +1,5 @@
 import { Horizon, NotFoundError } from "@stellar/stellar-sdk";
+import { withTimeout } from "./horizon";
 
 /** The only Horizon capability reconciliation gets: reading a transaction by hash. */
 export type TransactionReader = Pick<Horizon.Server, "transactions">;
@@ -115,16 +116,4 @@ type HorizonErrorResponse = {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("Horizon lookup timed out")), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
 }

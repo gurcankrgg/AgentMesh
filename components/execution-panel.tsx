@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { ArrowUpRight, CheckCircle2, Clock, Loader2, RefreshCw, XCircle } from "lucide-react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -10,6 +9,7 @@ import {
   Download,
   Loader2,
   PauseCircle,
+  RefreshCw,
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -180,6 +180,7 @@ export function ExecutionPanel({
 
           {execution.status === "confirmation-pending" && (
             <PendingConfirmation taskId={execution.taskId} />
+          )}
           {execution.txHash && <SettlementVerifier taskId={execution.taskId} />}
           {execution.status === "succeeded" && (
             <Field label="audit artifact">

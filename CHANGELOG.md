@@ -9,12 +9,6 @@ versioning for repository releases while it remains experimental.
 
 - `confirmation-pending` task and receipt status with a manual, read-only
   status refresh.
-
-### Fixed
-
-- An ambiguous Horizon response no longer reports a payment as failed. The
-  transaction hash is retained before the single submission and reconciled with
-  a bounded lookup.
 - `GET /ready` and `pnpm stack:doctor`, which report provider, settlement,
   Testnet, agent-discovery, and optional AXL readiness. `/health` remains a
   dependency-free liveness check.
@@ -47,6 +41,9 @@ versioning for repository releases while it remains experimental.
 
 ### Fixed
 
+- An ambiguous or missing Horizon response no longer reports a payment as failed.
+  The transaction hash is retained before the single submission, the submission
+  has a deadline, and the original hash is reconciled with a bounded lookup.
 - A failed or out-of-order refresh no longer clears or rolls back the task list.
 - Hidden task tabs stop polling and refresh as soon as they are visible again.
 - `Idempotency-Key` support for task submission across the dashboard, Next.js

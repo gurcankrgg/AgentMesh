@@ -2,7 +2,7 @@ import { admitSettlement, readSettlementPause } from "@/lib/stellar/settlement-p
 import { TaskScheduler } from "./scheduler";
 import { applyEvent } from "@/lib/tasks/projection";
 import { exitOnBadConfig } from "@/lib/config/load-env";
-import { endpointConfig, executionConfig } from "@/lib/config/runtime";
+import { endpointConfig, executionConfig, networkConfig } from "@/lib/config/runtime";
 import express from "express";
 import { pathToFileURL } from "node:url";
 import { installShutdownSignals, ShutdownCoordinator } from "./shutdown";
@@ -13,6 +13,9 @@ import { sseData } from "@/lib/events/sse";
 import { discoverAgents } from "@/lib/stellar/registry";
 import { selectAgentForSkill, type SkillSelectionRejection } from "@/lib/skills/dispatch";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { createHorizonServer } from "@/lib/stellar/preflight";
+import type { LookupOutcome } from "@/lib/stellar/reconcile";
+import { refreshExecution, settleWithEvents } from "@/lib/stellar/settlement";
 import { analyzeToken } from "@/agents/research-alpha/skills";
 import { modelCallerFor } from "@/lib/llm/claude";
 import { scoreRisk } from "@/agents/risk-sentinel/skills";
@@ -52,6 +55,7 @@ const scheduler = new TaskScheduler({
   maxWaiting: Number(process.env.MAX_WAITING_TASKS ?? 2),
 });
 const cancellations = createCancellations();
+const refreshes = new Map<string, Promise<LookupOutcome | null>>();
 const activePipelines = new Set<Promise<void>>();
 const openStreams = new Set<express.Response>();
 let shuttingDown = false;
@@ -171,6 +175,30 @@ app.post(
     },
   })
 );
+
+/* Read-only: looks up the original transaction hash and never submits. */
+app.post("/tasks/:id/refresh", async (req, res) => {
+  const { id } = req.params;
+  const record = store.get(id);
+  if (!record) return res.status(404).json({ error: "not_found" });
+
+  // Concurrent refreshes share one lookup so that a result is recorded once.
+  let refresh = refreshes.get(id);
+  if (!refresh && record.execution) {
+    const { stages, summary } = planTaskStages(record.task.category, "approved");
+    refresh = refreshExecution(
+      createHorizonServer(networkConfig(process.env).horizonUrl),
+      record.execution,
+      EXECUTOR,
+      emit,
+      { completion: { stages, summary } }
+    ).finally(() => refreshes.delete(id));
+    refreshes.set(id, refresh);
+  }
+  const outcome = (await refresh) ?? null;
+  if (outcome?.status === "confirmed") record.submissionState = "confirmed";
+  return res.json({ ...record, outcome });
+});
 
 app.get("/stream/:taskId", (req, res) => {
   if (shuttingDown) {
@@ -498,73 +526,30 @@ async function settle(
     }
     const settings = executionConfig(process.env);
     const client = new StellarTestnetClient(settings.secret, settings.horizonUrl);
-    const result = await client.settleAndRecordAudit({
-      taskId,
-      destination: settings.destination,
-      amountXlm: settings.amountXlm,
-      participants,
-      riskScore,
-      riskDecision: "approved",
-      outcome: "Agent risk policy approved Stellar Testnet settlement",
-      shouldSubmit: () => !shuttingDown,
-      onSubmissionStarted: (txHash) => {
-        const record = store.get(taskId);
-        if (!record) return;
-        record.submissionState = "submission_started";
-        record.submissionTxHash = txHash;
-        record.task.executionTxHash = txHash;
-      },
-    });
-    const record = store.get(taskId);
-    if (record) record.submissionState = "confirmed";
-    if (record) record.submissionTxHash = result.txHash;
-    emit({
-      taskId,
-      type: "execution.confirmed",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `tx ${result.txHash.slice(0, 14)}… confirmed in ledger ${result.ledger}`,
-      data: {
-        operationId: result.operationId,
-        txHash: result.txHash,
-        ledger: result.ledger,
-        feeCharged: result.feeCharged,
-        auditArtifact: result.auditArtifact,
-        auditKey: result.auditKey,
-        sourceAccount: result.sourceAccount,
-        destinationAccount: result.destinationAccount,
-        amountXlm: result.amountXlm,
+    const status = await settleWithEvents(
+      client,
+      {
+        taskId,
+        destination: settings.destination,
+        amountXlm: settings.amountXlm,
         participants,
-        logs: [
-          `payment ${result.amountXlm} XLM`,
-          `audit key ${result.auditKey}`,
-          `ledger ${result.ledger}`,
-        ],
+        riskScore,
+        riskDecision: "approved",
+        outcome: "Agent risk policy approved Stellar Testnet settlement",
+        shouldSubmit: () => !shuttingDown,
+        onSubmissionStarted: ({ txHash }) => {
+          const record = store.get(taskId);
+          if (!record) return;
+          record.submissionState = "submission_started";
+          record.submissionTxHash = txHash;
+        },
       },
-    });
-    emit({
-      taskId,
-      type: "audit.recorded",
-      fromAgent: EXECUTOR,
-      layer: "stellar",
-      payloadPreview: `${result.auditKey} recorded with SHA-256 digest`,
-      data: { auditKey: result.auditKey, txHash: result.txHash },
-    });
-    emit({
-      taskId,
-      type: "task.completed",
-      layer: "system",
-      payloadPreview: "Stellar Testnet execution pipeline complete",
-      data: {
-        outcome: "settled",
-        settlement: "submitted",
-        stages: plan.stages,
-        summary: plan.summary,
-        auditKey: result.auditKey,
-        txHash: result.txHash,
-        ledger: result.ledger,
-      },
-    });
+      EXECUTOR,
+      emit,
+      { stages: plan.stages, summary: plan.summary }
+    );
+    const record = store.get(taskId);
+    if (record && status === "confirmed") record.submissionState = "confirmed";
   } catch (error) {
     emit({
       taskId,

@@ -54,7 +54,11 @@ const duplicated = success.flatMap((e) => [e, e]);
 
 const cancelled = [...progress.slice(0, 2), event("task.cancelled"), ...progress.slice(2)];
 
-const fixtures = { success, failure, rejected, late, incomplete, duplicated, cancelled };
+const signed = { operationId: "op", txHash: "abc", logs: ["paid"] };
+const pending = [...progress, event("execution.signed", { data: signed }), event("execution.unresolved", { data: signed })];
+const reconciled = [...pending, event("execution.confirmed", { data: receipt }), event("execution.unresolved", { data: signed })];
+
+const fixtures = { pending, reconciled, success, failure, rejected, late, incomplete, duplicated, cancelled };
 
 for (const [name, events] of Object.entries(fixtures)) {
   test(`${name}: live updates and replay agree after every prefix`, () => {
@@ -95,6 +99,13 @@ test("a receipt arriving after a timeout records the settlement", () => {
   assert.equal(task.status, "execution-complete");
   assert.equal(task.failureReason, undefined);
   assert.equal(execution?.txHash, "abc");
+});
+
+test("a settled receipt cannot return to pending", () => {
+  const { task, execution } = projectTask(start(), reconciled);
+  assert.equal(task.status, "execution-complete");
+  assert.equal(execution?.status, "succeeded");
+  assert.equal(execution?.startedAt, pending.at(-2)?.timestamp);
 });
 
 test("applying an event changes neither the input nor another task", () => {

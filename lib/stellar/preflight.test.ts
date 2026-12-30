@@ -72,8 +72,10 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && path === "/transactions") {
     let body = "";
     for await (const chunk of req) body += chunk;
-    submitted.push(new URLSearchParams(body).get("tx") ?? "");
-    return reply(200, { successful: true, hash: "abc", ledger: 7 });
+    const envelope = new URLSearchParams(body).get("tx") ?? "";
+    submitted.push(envelope);
+    const hash = Buffer.from(TransactionBuilder.fromXDR(envelope, Networks.TESTNET).hash()).toString("hex");
+    return reply(200, { successful: true, hash, ledger: 7 });
   }
   if (path === "/") return reply(200, { network_passphrase: fixture.passphrase });
   if (path === "/fee_stats") {
@@ -313,10 +315,11 @@ test("a passing settlement signs exactly what the preflight estimated", async ()
   fixture.baseFee = "250";
   const { estimate } = await preflight({ amountXlm: "0.0000001", taskId: "task-1" });
   const result = await settle("0.0000001");
-  assert.equal(result.txHash, "abc");
+  assert.equal(result.status, "confirmed");
   assert.equal(submitted.length, 1);
 
   const transaction = TransactionBuilder.fromXDR(submitted[0], Networks.TESTNET);
+  assert.equal(result.txHash, Buffer.from(transaction.hash()).toString("hex"));
   assert.equal(transaction.fee, String(estimate?.fee));
   const digestEntry = transaction.operations[1];
   assert.ok(digestEntry.type === "manageData" && digestEntry.value);

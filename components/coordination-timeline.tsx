@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   ChevronUp,
   CircleDot,
+  Clock,
   Copy,
   Link2,
   Network,
@@ -60,6 +61,7 @@ const TYPE_ICON: Partial<
   "execution.confirmed": CheckCircle2,
   "task.completed": CheckCircle2,
   "execution.failed": XCircle,
+  "execution.unresolved": Clock,
   "audit.recorded": Sparkles,
 };
 

@@ -4,7 +4,7 @@ import {
   type ExecutionResult,
 } from "@/lib/types";
 
-/** Build the stored receipt from an execution.confirmed event. */
+/** Build the stored receipt from an execution event. The status is that of a confirmation. */
 export function receiptFromEvent(event: CoordinationEvent): ExecutionResult {
   const data = event.data ?? {};
   // Older events have no artifact. A malformed one is not evidence, so drop it

@@ -1,5 +1,6 @@
 import { executionConfig } from "@/lib/config/runtime";
 import { StellarTestnetClient } from "@/lib/stellar/client";
+import { settleWithEvents } from "@/lib/stellar/settlement";
 import { appendEvent } from "@/lib/store/tasks";
 import bus from "@/lib/events/bus";
 import { meetsRiskThreshold } from "@/lib/risk/policy";
@@ -67,67 +68,18 @@ export async function executeIntent(params: Record<string, unknown>): Promise<vo
     payloadPreview: "Signing Stellar Testnet XLM payment + SHA-256 audit data",
   });
 
-  const result = await client.settleAndRecordAudit({
-    taskId,
-    destination: settings.destination,
-    amountXlm: settings.amountXlm,
-    participants,
-    riskScore: params.risk_score as number | undefined,
-    riskDecision: "approved",
-    outcome: "Approved execution request settled on Stellar Testnet",
-  });
-
-  emit({
-    taskId,
-    type: "execution.confirmed",
-    fromAgent: AGENT_NAME,
-    layer: "stellar",
-    payloadPreview: `tx ${result.txHash.slice(0, 14)}… confirmed in ledger ${result.ledger}`,
-    data: {
-      operationId: result.operationId,
-      txHash: result.txHash,
-      ledger: result.ledger,
-      feeCharged: result.feeCharged,
-      auditArtifact: result.auditArtifact,
-      auditKey: result.auditKey,
-      sourceAccount: result.sourceAccount,
-      destinationAccount: result.destinationAccount,
-      amountXlm: result.amountXlm,
+  await settleWithEvents(
+    client,
+    {
+      taskId,
+      destination: settings.destination,
+      amountXlm: settings.amountXlm,
       participants,
-      status: "succeeded",
-      logs: [
-        `source ${result.sourceAccount}`,
-        `destination ${result.destinationAccount}`,
-        `payment ${result.amountXlm} XLM`,
-        `audit key ${result.auditKey}`,
-        `ledger ${result.ledger}`,
-      ],
+      riskScore: params.risk_score as number | undefined,
+      riskDecision: "approved",
+      outcome: "Approved execution request settled on Stellar Testnet",
     },
-  });
-
-  emit({
-    taskId,
-    type: "audit.recorded",
-    fromAgent: AGENT_NAME,
-    layer: "stellar",
-    payloadPreview: `${result.auditKey} recorded with SHA-256 digest`,
-    data: { auditKey: result.auditKey, txHash: result.txHash },
-  });
-
-  emit({
-    taskId,
-    type: "task.completed",
-    layer: "system",
-    payloadPreview: "Stellar Testnet execution pipeline complete",
-    data: {
-      outcome: "settled",
-      settlement: "submitted",
-      summary:
-        "Approved execution settled on Stellar Testnet with an atomic audit record.",
-      auditKey: result.auditKey,
-      operationId: result.operationId,
-      txHash: result.txHash,
-      ledger: result.ledger,
-    },
-  });
+    AGENT_NAME,
+    emit
+  );
 }

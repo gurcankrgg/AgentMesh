@@ -526,7 +526,7 @@ export function createStageTracker() {
         ? "failed" : event.data?.decision === "rejected" ? "rejected" : "succeeded";
       return current.recorder.end(current.span.context, outcome);
     }
-    if (type === "task.cancelled") {
+    if (type === "task.cancelled" || type === "execution.unresolved") {
       if (!current) return;
       active.delete(taskId);
       return current.recorder.end(current.span.context, "incomplete");

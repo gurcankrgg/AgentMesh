@@ -70,6 +70,7 @@ const STATUS_BADGE: Record<
   discovering: { label: "Discovering agents", variant: "stellar" },
   coordinating: { label: "Agents coordinating", variant: "gensyn" },
   "execution-pending": { label: "Execution pending", variant: "warning" },
+  "confirmation-pending": { label: "Confirmation pending", variant: "warning" },
   "execution-complete": { label: "Complete", variant: "success" },
   completed: { label: "Read-only complete", variant: "success" },
   failed: { label: "Failed", variant: "danger" },

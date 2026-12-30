@@ -114,6 +114,15 @@ https://stellar.expert/explorer/testnet/tx/<transaction-hash>
 
 The transaction contains the native payment plus the `audit.<task-id>.*` account data operations.
 
+### Confirmation pending
+
+`confirmation-pending` means that Horizon did not say whether the submitted transaction was included. The payment may have succeeded, so do not start a replacement task for it.
+
+1. Select **Refresh status** on the task page, or send `POST /tasks/<task-id>/refresh` to the backend. Both only read the ledger.
+2. If it stays unresolved, open the transaction hash in the explorer. The signed transaction is valid for 60 seconds, so if an up-to-date explorer still has no record of it well after that, it was not included.
+
+Task state is in memory. Copy the hash before restarting the backend.
+
 Verified Meridian smoke transaction:
 
 ```text

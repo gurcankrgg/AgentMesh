@@ -18,6 +18,13 @@ import {
   PreflightError,
   preflightSettlement,
 } from "./preflight";
+import {
+  DEFAULT_LOOKUP_BUDGET,
+  definitiveRejection,
+  lookupTransaction,
+  SettlementRejectedError,
+  type LookupBudget,
+} from "./reconcile";
 
 export { sanitizeTaskId, taskAuditNamespace };
 
@@ -32,14 +39,14 @@ export type SettlementRequest = {
   riskDecision: "approved" | "rejected";
   outcome: string;
   shouldSubmit?: () => boolean;
-  onSubmissionStarted?: (txHash: string) => void;
+  /** Awaited before the single submission. If it throws, nothing is submitted. */
+  onSubmissionStarted?: (signed: SignedSettlement) => void | Promise<void>;
 };
 
-export type SettlementResult = {
+/** Known as soon as the transaction is signed, before it is submitted. */
+export type SignedSettlement = {
   operationId: string;
   txHash: string;
-  ledger: number;
-  feeCharged: string;
   auditArtifact: AuditArtifact;
   auditKey: string;
   sourceAccount: string;
@@ -47,23 +54,34 @@ export type SettlementResult = {
   amountXlm: string;
 };
 
+export type SettlementResult = SignedSettlement &
+  (
+    | { status: "confirmed"; ledger: number; feeCharged: string }
+    | { status: "unresolved"; reason: string }
+  );
+
 /** The Horizon calls a settlement makes. */
 export type SettlementServer = Horizon.Server;
 
 /** A transaction is invalid after this long, so an unanswered one can no longer apply. */
 const TRANSACTION_TIMEOUT_SECONDS = 60;
-/** Longest one Horizon call may hold the account queue. */
+/** Longest the submission may hold the account queue before its hash is looked up. */
 export const HORIZON_DEADLINE_MS = 90_000;
 
 export class StellarTestnetClient {
   private readonly server: SettlementServer;
   private readonly deadlineMs: number;
+  private readonly lookupBudget: LookupBudget;
   private readonly signer: Keypair;
 
   constructor(
     secret: string,
     horizonUrl: string | Horizon.Server = STELLAR_TESTNET.horizonUrl,
-    { server, deadlineMs = HORIZON_DEADLINE_MS }: { server?: SettlementServer; deadlineMs?: number } = {}
+    {
+      server,
+      deadlineMs = HORIZON_DEADLINE_MS,
+      lookupBudget = DEFAULT_LOOKUP_BUDGET,
+    }: { server?: SettlementServer; deadlineMs?: number; lookupBudget?: LookupBudget } = {}
   ) {
     if (!secret) {
       throw new Error("STELLAR_EXECUTOR_SECRET is required for testnet execution");
@@ -71,16 +89,22 @@ export class StellarTestnetClient {
     this.signer = Keypair.fromSecret(secret);
     this.server = server ?? (typeof horizonUrl === "string" ? createHorizonServer(horizonUrl) : horizonUrl);
     this.deadlineMs = deadlineMs;
+    this.lookupBudget = lookupBudget;
   }
 
   get publicKey(): string {
     return this.signer.publicKey();
   }
 
+  /**
+   * Signs and submits exactly one transaction. If the answer is lost or unclear,
+   * only its original hash is looked up; an outcome that stays unknown is returned
+   * as `unresolved`. Throws SettlementRejectedError when Horizon proves failure.
+   */
   async settleAndRecordAudit(request: SettlementRequest): Promise<SettlementResult> {
     assertSettlementAllowed();
-    // Held from reading the sequence until Horizon answers, so two tasks never
-    // build on the same sequence number. Other source accounts do not wait.
+    // Held from reading the sequence until the outcome is known or the lookup
+    // budget is spent, so two tasks never build on the same sequence number. Other source accounts do not wait.
     return withAccountLock(this.publicKey, () => this.submitSettlement(request));
   }
 
@@ -138,30 +162,43 @@ export class StellarTestnetClient {
     if (request.shouldSubmit && !request.shouldSubmit()) {
       throw new Error("Stellar submission cancelled before submission");
     }
-    const txHash = Buffer.from(transaction.hash()).toString("hex");
-    request.onSubmissionStarted?.(txHash);
-    // Submitted once. If the answer is lost the outcome is unknown, so it is
-    // reported with its hash and never sent again from here.
-    const result = await withDeadline(
-      this.server.submitTransaction(transaction),
-      this.deadlineMs,
-      `submitting transaction ${Buffer.from(transaction.hash()).toString("hex")}; check it before retrying`
-    );
-    if (!result.successful) {
-      throw new Error(`Stellar transaction ${result.hash} was not successful`);
-    }
-
-    return {
+    const signed: SignedSettlement = {
       operationId: auditKey,
+      txHash: Buffer.from(transaction.hash()).toString("hex"),
       auditArtifact,
-      txHash: result.hash,
-      ledger: result.ledger,
-      feeCharged: transaction.fee,
       auditKey,
       sourceAccount: this.publicKey,
       destinationAccount: request.destination,
       amountXlm: request.amountXlm,
     };
+    await request.onSubmissionStarted?.(signed);
+
+    // Submitted once and never sent again from here.
+    try {
+      const result = await withDeadline(
+        this.server.submitTransaction(transaction),
+        this.deadlineMs,
+        `submitting transaction ${signed.txHash}`
+      );
+      if (result.hash === signed.txHash && result.successful === true) {
+        return {
+          ...signed,
+          status: "confirmed",
+          ledger: result.ledger,
+          feeCharged: transaction.fee,
+        };
+      }
+      // Anything else is not proof of the outcome; ask the ledger instead.
+    } catch (error) {
+      const reason = definitiveRejection(error);
+      if (reason) throw new SettlementRejectedError(signed.txHash, reason);
+    }
+
+    const outcome = await lookupTransaction(this.server, signed.txHash, this.lookupBudget);
+    if (outcome.status === "rejected") {
+      throw new SettlementRejectedError(signed.txHash, outcome.reason);
+    }
+    return { ...signed, ...outcome };
   }
 
   /**

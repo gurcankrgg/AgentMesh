@@ -50,6 +50,22 @@ export const TaskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
+export const PaymentIntentBindingSchema = z.object({
+  id: z.string(),
+  network: z.literal("stellar-testnet"),
+  sourcePublicKey: z.string().regex(/^G[A-Z2-7]{55}$/),
+  destination: z.string().regex(/^G[A-Z2-7]{55}$/),
+  amountXlm: z.string().min(1),
+  configDigest: z.string().min(1),
+});
+export type PaymentIntentBinding = z.infer<typeof PaymentIntentBindingSchema>;
+
+export const PaymentIntentPreviewSchema = PaymentIntentBindingSchema.extend({
+  createdAt: z.string(),
+  expiresAt: z.string(),
+});
+export type PaymentIntentPreview = z.infer<typeof PaymentIntentPreviewSchema>;
+
 /* Stage a task can run. Settlement is reserved for approved execution requests. */
 export const TaskStageSchema = z.enum(["research", "risk", "settlement"]);
 export type TaskStage = z.infer<typeof TaskStageSchema>;
@@ -111,6 +127,7 @@ export const TaskSchema = z.object({
   executionLedger: z.number().optional(),
   auditKey: z.string().optional(),
   finalSummary: z.string().optional(),
+  paymentIntent: PaymentIntentBindingSchema.optional(),
   outcome: TaskOutcomeSchema.optional(),
   stages: z.array(TaskStageSchema).optional(),
   usage: TaskUsageSummarySchema.optional(),
@@ -120,11 +137,23 @@ export const TaskSchema = z.object({
 });
 export type Task = z.infer<typeof TaskSchema>;
 
-export const TaskCreateInputSchema = z.object({
-  title: z.string().min(4).max(120),
-  prompt: z.string().min(8).max(2000),
-  category: TaskCategorySchema,
-});
+export const TaskCreateInputSchema = z
+  .object({
+    title: z.string().min(4).max(120),
+    prompt: z.string().min(8).max(2000),
+    category: TaskCategorySchema,
+    intentId: z.string().min(1).optional(),
+    intentDigest: z.string().min(1).optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.category === "execution-request" && !input.intentId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["intentId"],
+        message: "Execution requests require a reviewed payment preview.",
+      });
+    }
+  });
 export type TaskCreateInput = z.infer<typeof TaskCreateInputSchema>;
 
 export const CoordinationEventTypeSchema = z.enum([

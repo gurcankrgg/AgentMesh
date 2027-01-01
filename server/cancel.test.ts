@@ -68,7 +68,7 @@ async function submit(key?: string) {
     body: JSON.stringify({
       title: "Evaluate a one-stroop transfer",
       prompt: "Evaluate the configured Stellar Testnet payment.",
-      category: "execution-request",
+      category: "research",
     }),
   });
   return (await response.json()) as { task: { id: string }; cancelToken: string };

@@ -1,7 +1,7 @@
 "use client";
 
 import { saveCancelToken } from "@/lib/tasks/cancel-token";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -33,7 +33,11 @@ import {
 import { cn } from "@/lib/utils";
 import { DraftError, draftStore } from "@/lib/drafts";
 import { TaskCategorySchema } from "@/lib/types";
-import type { TaskCategory, TaskCreateInput } from "@/lib/types";
+import type {
+  PaymentIntentPreview,
+  TaskCategory,
+  TaskCreateInput,
+} from "@/lib/types";
 
 const CATEGORIES: { value: TaskCategory; label: string; description: string; Icon: React.ComponentType<{ className?: string }> }[] = [
   {
@@ -112,6 +116,13 @@ export default function DashboardPage() {
   const [category, setCategory] = useState<TaskCategory>("execution-request");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reviewPreview, setReviewPreview] = useState<PaymentIntentPreview | null>(null);
+  const [reviewDraft, setReviewDraft] = useState<{
+    title: string;
+    prompt: string;
+    category: TaskCategory;
+  } | null>(null);
+  const reviewDialogRef = useRef<HTMLDivElement>(null);
   const lastExample = useRef<TaskCreateInput | null>(null);
   const policy = resolveCategoryPolicy(category);
   const stages = describeCategoryStages(category);
@@ -144,11 +155,37 @@ export default function DashboardPage() {
     setCategory(example.category);
     setPrompt(example.prompt);
     setError(null);
+    setReviewPreview(null);
+    setReviewDraft(null);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (category === "execution-request") {
+      const reviewedDraft = { title, prompt, category };
+      setSubmitting(true);
+      try {
+        const res = await fetch("/api/payment-intents/preview", {
+          method: "POST",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            data.message ?? data.error ?? "Unable to generate a payment preview."
+          );
+        }
+        setReviewDraft(reviewedDraft);
+        setReviewPreview(data.preview as PaymentIntentPreview);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unknown error");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     setSubmitting(true);
     const body = JSON.stringify({ title, prompt, category });
     const requestKey = requestKeys.current.get(body) ?? nanoid();
@@ -161,7 +198,7 @@ export default function DashboardPage() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? "Request failed");
+        throw new Error(data.message ?? data.error ?? "Request failed");
       }
       const { task, cancelToken } = await res.json();
       if (cancelToken) saveCancelToken(task.id, cancelToken);
@@ -176,6 +213,112 @@ export default function DashboardPage() {
     }
   }
 
+  function requestKeyFor(body: string): string {
+    const existing = requestKeys.current.get(body);
+    if (existing) return existing;
+    const created = nanoid();
+    requestKeys.current.set(body, created);
+    return created;
+  }
+
+  async function handleConfirmReview() {
+    if (!reviewPreview || !reviewDraft) return;
+    const reviewedPreview = reviewPreview;
+    setError(null);
+    setSubmitting(true);
+    const body = JSON.stringify({
+      title: reviewDraft.title,
+      prompt: reviewDraft.prompt,
+      category: reviewDraft.category,
+      intentId: reviewedPreview.id,
+      intentDigest: reviewedPreview.configDigest,
+    });
+    const requestKey = requestKeyFor(body);
+    try {
+      const res = await fetch("/api/tasks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": requestKey,
+        },
+        body,
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409 || res.status === 410) {
+          setReviewPreview(null);
+          setReviewDraft(null);
+        }
+        throw new Error(
+          data.message ?? data.error ?? "The payment preview could not be confirmed."
+        );
+      }
+      const { task, cancelToken } = await res.json();
+      if (cancelToken) saveCancelToken(task.id, cancelToken);
+      setReviewPreview(null);
+      setReviewDraft(null);
+      const sync = openTaskSync();
+      sync.announce(task.id, task.revision);
+      sync.close();
+      router.push(`/tasks/${task.id}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unknown error");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const handleCancelReview = useCallback(async () => {
+    if (!reviewPreview) return;
+    const id = reviewPreview.id;
+    setReviewPreview(null);
+    setReviewDraft(null);
+    setError(null);
+    try {
+      await fetch(`/api/payment-intents/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // Dismissing the preview is enough to cancel; revocation is best effort.
+    }
+  }, [reviewPreview]);
+
+  useEffect(() => {
+    if (!reviewPreview) return;
+    const dialog = reviewDialogRef.current;
+    if (!dialog) return;
+    dialog.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        void handleCancelReview();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [handleCancelReview, reviewPreview]);
   async function handleSaveDraft() {
     setDraftError(null);
     try {
@@ -366,7 +509,7 @@ export default function DashboardPage() {
                   <div className="text-right text-[11px] text-foreground-dim">{prompt.length} / 2000</div>
                 </div>
 
-                {error && (
+                {error && !reviewPreview && (
                   <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
                     {error}
                   </div>
@@ -384,7 +527,13 @@ export default function DashboardPage() {
                   ) : (
                     <Zap className="h-4 w-4" />
                   )}
-                  {submitting ? "Dispatching…" : "Dispatch to agents"}
+                  {submitting
+                    ? category === "execution-request"
+                      ? "Preparing preview…"
+                      : "Dispatching…"
+                    : category === "execution-request"
+                      ? "Review payment request"
+                      : "Dispatch to agents"}
                 </Button>
               </form>
             </CardContent>
@@ -567,6 +716,95 @@ export default function DashboardPage() {
           </motion.div>
         </div>
       </div>
+
+      {reviewPreview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div
+            ref={reviewDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="payment-review-title"
+            className="w-full max-w-lg rounded-xl border border-border bg-card p-6 shadow-2xl focus:outline-none"
+          >
+            <div className="flex items-start gap-3">
+              <div className="rounded-lg border border-stellar/40 bg-stellar-soft p-2">
+                <Shield className="h-5 w-5 text-stellar" />
+              </div>
+              <div>
+                <h2 id="payment-review-title" className="text-lg font-semibold tracking-tight">
+                  Review Stellar Testnet payment
+                </h2>
+                <p className="mt-1 text-xs text-foreground-muted">
+                  Confirm the exact server-generated intent before the agents start.
+                  No payment is sent unless the risk policy approves it.
+                </p>
+              </div>
+            </div>
+
+            <dl className="mt-5 space-y-3 rounded-lg border border-border bg-card-elevated p-4 text-xs">
+              <div>
+                <dt className="text-foreground-dim">Network</dt>
+                <dd className="mt-0.5 font-mono text-foreground">{reviewPreview.network}</dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Source public key</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">
+                  {reviewPreview.sourcePublicKey}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Destination</dt>
+                <dd className="mt-0.5 break-all font-mono text-foreground">
+                  {reviewPreview.destination}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Exact amount</dt>
+                <dd className="mt-0.5 font-mono text-foreground">
+                  {reviewPreview.amountXlm} XLM
+                </dd>
+              </div>
+              <div>
+                <dt className="text-foreground-dim">Preview expires</dt>
+                <dd className="mt-0.5 font-mono text-foreground">
+                  {new Date(reviewPreview.expiresAt).toLocaleTimeString()}
+                </dd>
+              </div>
+            </dl>
+
+            {error && (
+              <div className="mt-4 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                {error}
+              </div>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleCancelReview}
+                disabled={submitting}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={handleConfirmReview}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Shield className="h-4 w-4" />
+                )}
+                {submitting ? "Confirming…" : "Confirm payment request"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
